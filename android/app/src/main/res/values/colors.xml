@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="pg_canvas">#0B0E14</color>
+    <color name="pg_surface">#12161F</color>
+    <color name="pg_raised">#171C27</color>
+    <color name="pg_input">#090C12</color>
+    <color name="pg_border">#1FFFFFFF</color>
+    <color name="pg_border_subtle">#14FFFFFF</color>
+
+    <color name="pg_accent">#F5A524</color>
+    <color name="pg_accent_hover">#FFB642</color>
+    <color name="pg_on_accent">#0B0E14</color>
+
+    <color name="pg_text_primary">#F1F4F9</color>
+    <color name="pg_text_secondary">#94A0B4</color>
+    <color name="pg_text_muted">#6E7B91</color>
+
+    <color name="pg_green">#16A34A</color>
+    <color name="pg_green_text">#4ADE80</color>
+    <color name="pg_red">#DC2626</color>
+    <color name="pg_red_text">#F87171</color>
+    <color name="pg_blue">#0284C7</color>
+    <color name="pg_amber_dark">#D97706</color>
+</resources>

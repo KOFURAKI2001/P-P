@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PadGrid</string>
+    <string name="accessibility_service_label">PadGrid จอยทับหน้าจอ</string>
+    <string name="accessibility_service_description">ใช้รับปุ่มดิจิทัลจากจอยคอนโทรลเลอร์ (D-Pad, A/B/X/Y, LB/RB, LT/RT, Start, Select) เพื่อเลื่อนกรอบโฟกัสและสั่งแตะหรือปัดบนเมนูเกมมือถือแทนนิ้วมือ</string>
+
+    <string name="header_subtitle">ควบคุมเมนูเกมมือถือด้วยจอยคอนโทรลเลอร์</string>
+    <string name="status_service_ready">บริการพร้อมใช้งาน</string>
+    <string name="status_service_off">ยังไม่เปิดการเข้าถึง</string>
+    <string name="status_capture_on">กำลังจับภาพหน้าจอ</string>
+    <string name="status_capture_off">ปิดการจับภาพ</string>
+
+    <string name="section_permissions">สิทธิ์ของระบบ</string>
+    <string name="perm_accessibility_title">บริการการเข้าถึง (Accessibility)</string>
+    <string name="perm_accessibility_desc">จำเป็นสำหรับวาดกรอบโฟกัส รับปุ่มจอย และสั่งแตะเกม</string>
+    <string name="perm_accessibility_open">ตั้งค่า</string>
+
+    <string name="perm_capture_title">จับภาพหน้าจอ (ไม่บังคับ)</string>
+    <string name="perm_capture_desc">ใช้สำหรับสลับหน้าจออัตโนมัติและกดสแกนหน้าจอด้วย AI</string>
+    <string name="perm_capture_start">อนุญาต</string>
+    <string name="perm_capture_stop">หยุด</string>
+
+    <string name="restricted_settings_note">Android 13 ขึ้นไป (ติดตั้งจาก APK): หากเปิดสวิตช์การเข้าถึงไม่ได้ ให้เข้า ข้อมูลแอป → จุดสามจุดมุมขวาบน → อนุญาตการตั้งค่าที่จำกัด ก่อน</string>
+    <string name="btn_open_app_info">เปิดข้อมูลแอป</string>
+
+    <string name="section_profiles">โปรไฟล์เกม</string>
+    <string name="btn_import_json">นำเข้า JSON</string>
+    <string name="profiles_empty">ยังไม่มีโปรไฟล์ กดนำเข้าไฟล์ .padgrid.json ที่ส่งออกจากเว็บ PadGrid</string>
+    <string name="btn_delete_profile">ลบโปรไฟล์</string>
+
+    <string name="section_settings">การตั้งค่าจอยและการจับคู่</string>
+    <string name="label_glyph_style">สัญลักษณ์ปุ่มจอย</string>
+    <string name="glyph_xbox">Xbox</string>
+    <string name="glyph_playstation">PS</string>
+    <string name="glyph_nintendo">Switch</string>
+
+    <string name="setting_wrap_around">วนลูปเมื่อเลื่อนสุดขอบ</string>
+    <string name="setting_wrap_desc">ปิดไว้เพื่อให้ D-Pad ขึ้น–ลงช่วยปัดเลื่อนแถบรายการเมื่อถึงขอบ</string>
+    <string name="setting_show_frames">แสดงกรอบปุ่มทั้งหมดจางๆ</string>
+    <string name="setting_auto_match">จำหน้าจออัตโนมัติแบบออฟไลน์</string>
+    <string name="setting_auto_match_desc">เทียบลายนิ้วมือภาพทุก 0.5 วินาที และสลับชุดปุ่มเมื่อภาพนิ่ง</string>
+    <string name="setting_threshold_label">ความเหมือนขั้นต่ำสำหรับสลับหน้า</string>
+
+    <string name="setting_server_url_label">ลิงก์เว็บ PadGrid สำหรับสแกน AI (ไม่บังคับ)</string>
+    <string name="setting_server_url_hint">https://your-padgrid-app.run.app</string>
+    <string name="setting_server_url_desc">รองรับเฉพาะ https:// ส่งภาพเฉพาะตอนกดสแกนที่ปุ่มลอย คีย์ API อยู่ฝั่งเซิร์ฟเวอร์เท่านั้น</string>
+    <string name="btn_save_url">บันทึก</string>
+
+    <string name="controller_note">ปุ่มที่รองรับระหว่างเปิดเกมอื่น: D-Pad เลื่อนโฟกัส · A ตกลง · B/X/Y/LB/RB/Start ปุ่มลัด · LT/RT ปัดเลื่อนขึ้น–ลง · Select สลับเคอร์เซอร์ (แกนอนาล็อกจะส่งตรงให้เกมตามปกติ)</string>
+
+    <string name="cta_enable_accessibility">เปิดสิทธิ์การเข้าถึงก่อนเริ่ม</string>
+    <string name="cta_start_overlay">เริ่มใช้งานโอเวอร์เลย์</string>
+    <string name="cta_pause_overlay">พักโอเวอร์เลย์</string>
+
+    <string name="notif_channel_name">การจับภาพหน้าจอ PadGrid</string>
+    <string name="notif_channel_desc">แจ้งเตือนขณะที่ PadGrid อ่านหน้าจอเพื่อจับคู่เมนูเกมอัตโนมัติ</string>
+    <string name="notif_title">PadGrid กำลังจับภาพหน้าจอ</string>
+    <string name="notif_text">กำลังเทียบลายนิ้วมือภาพในเครื่องเพื่อสลับชุดปุ่มอัตโนมัติ</string>
+    <string name="notif_action_stop">หยุด</string>
+
+    <string name="menu_resume">เปิดโอเวอร์เลย์</string>
+    <string name="menu_pause">พักโอเวอร์เลย์</string>
+    <string name="menu_mode_cursor">สลับเป็นเคอร์เซอร์</string>
+    <string name="menu_mode_nav">สลับเป็นโหมดนำทาง</string>
+    <string name="menu_next_scene">เปลี่ยนหน้าจอถัดไป</string>
+    <string name="menu_scan_ai">สแกนหน้าจอ (AI)</string>
+    <string name="menu_open_app">เปิดแอป PadGrid</string>
+    <string name="handle_content_desc">เมนูควบคุมลอย PadGrid</string>
+</resources>

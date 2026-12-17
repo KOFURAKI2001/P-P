@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Top-left amber L-bracket -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30,44 L30,30 L44,30"
+        android:strokeWidth="5"
+        android:strokeColor="#F5A524"
+        android:strokeLineCap="square"
+        android:strokeLineJoin="miter" />
+    <!-- Top-right amber L-bracket -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M64,30 L78,30 L78,44"
+        android:strokeWidth="5"
+        android:strokeColor="#F5A524"
+        android:strokeLineCap="square"
+        android:strokeLineJoin="miter" />
+    <!-- Bottom-left amber L-bracket -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30,64 L30,78 L44,78"
+        android:strokeWidth="5"
+        android:strokeColor="#F5A524"
+        android:strokeLineCap="square"
+        android:strokeLineJoin="miter" />
+    <!-- Bottom-right amber L-bracket -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M64,78 L78,78 L78,64"
+        android:strokeWidth="5"
+        android:strokeColor="#F5A524"
+        android:strokeLineCap="square"
+        android:strokeLineJoin="miter" />
+    <!-- Center crisp D-pad cross -->
+    <path
+        android:fillColor="#F1F4F9"
+        android:pathData="M50,40 L58,40 L58,50 L68,50 L68,58 L58,58 L58,68 L50,68 L50,58 L40,58 L40,50 L50,50 Z" />
+</vector>

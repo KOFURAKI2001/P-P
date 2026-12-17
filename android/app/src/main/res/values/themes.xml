@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PadGrid" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/pg_canvas</item>
+        <item name="android:colorBackground">@color/pg_canvas</item>
+        <item name="colorPrimary">@color/pg_accent</item>
+        <item name="colorOnPrimary">@color/pg_on_accent</item>
+        <item name="colorSurface">@color/pg_surface</item>
+        <item name="colorOnSurface">@color/pg_text_primary</item>
+        <item name="colorSurfaceVariant">@color/pg_raised</item>
+        <item name="colorOnSurfaceVariant">@color/pg_text_secondary</item>
+        <item name="colorOutline">@color/pg_border</item>
+        <item name="android:statusBarColor">@color/pg_canvas</item>
+        <item name="android:navigationBarColor">@color/pg_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

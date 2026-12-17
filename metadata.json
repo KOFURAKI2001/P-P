@@ -1,0 +1,6 @@
+{
+  "name": "PadGrid",
+  "description": "สแกนหน้าจอเกมมือถือและสร้างปุ่มเสมือนเพื่อบังคับเมนูทุกจุดด้วยจอยคอนโทรลเลอร์แบบ 100%",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
