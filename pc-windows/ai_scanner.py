@@ -55,7 +55,7 @@ def scan_screen(base_url: str, jpeg_base64: str, orientation: str) -> ScanOutcom
         headers={
             "Content-Type": "application/json; charset=utf-8",
             "Accept": "application/json",
-            "User-Agent": "PadGrid-PC/1.0",
+            "User-Agent": "FGOCON-PC/1.0",
         },
         method="POST",
     )
@@ -71,7 +71,7 @@ def scan_screen(base_url: str, jpeg_base64: str, orientation: str) -> ScanOutcom
         if 300 <= exc.code < 400:
             return ScanOutcome(
                 ok=False,
-                error="เซิร์ฟเวอร์ส่งต่อลิงก์ กรุณาใช้ URL โดยตรงของเว็บ PadGrid",
+                error="เซิร์ฟเวอร์ส่งต่อลิงก์ กรุณาใช้ URL โดยตรงของเว็บ FGOCON",
             )
         err_msg = ""
         try:
@@ -85,7 +85,7 @@ def scan_screen(base_url: str, jpeg_base64: str, orientation: str) -> ScanOutcom
     except (socket.timeout, TimeoutError):
         return ScanOutcome(ok=False, error="เชื่อมต่อเซิร์ฟเวอร์หมดเวลา กรุณาลองใหม่อีกครั้ง")
     except urllib.error.URLError:
-        return ScanOutcome(ok=False, error="ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ PadGrid ได้")
+        return ScanOutcome(ok=False, error="ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ FGOCON ได้")
     except Exception:
         return ScanOutcome(ok=False, error="เกิดข้อผิดพลาดระหว่างส่งภาพไปสแกน")
 

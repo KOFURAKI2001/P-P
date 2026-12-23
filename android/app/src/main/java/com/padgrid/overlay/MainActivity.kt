@@ -13,6 +13,8 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
@@ -38,6 +40,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var rootLayout: LinearLayout
     private lateinit var headerContainer: LinearLayout
@@ -69,7 +72,8 @@ class MainActivity : AppCompatActivity() {
     private var isBinding = false
     private var urlDirty = false
     private var pendingCaptureAfterNotif = false
-    private var pendingMinimizeAfterCapture = false
+    private var awaitingExternalPrompt = false
+    private var pendingLaunchRunnable: Runnable? = null
 
     private val stateListener: () -> Unit = {
         renderState()
@@ -85,7 +89,12 @@ class MainActivity : AppCompatActivity() {
             if (!granted) {
                 showFeedback("ไม่ได้อนุญาตการแจ้งเตือน อาจไม่เห็นปุ่มหยุดบนแถบสถานะ", isError = false)
             }
-            launchMediaProjectionPrompt()
+            // Keep overlaysSuspended = true while chaining straight to the MediaProjection prompt.
+            scheduleDelayedPrompt(CHAIN_PROMPT_DELAY_MS) {
+                launchMediaProjectionPrompt()
+            }
+        } else {
+            finishExternalPrompt()
         }
     }
 
@@ -93,28 +102,32 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val data = result.data
-        val shouldMinimize = pendingMinimizeAfterCapture
-        pendingMinimizeAfterCapture = false
+        finishExternalPrompt()
 
         if (result.resultCode == Activity.RESULT_OK && data != null) {
-            val intent = Intent(this, ScreenCaptureService::class.java).apply {
-                action = ScreenCaptureService.ACTION_START
-                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
-                putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
-            }
-            ContextCompat.startForegroundService(this, intent)
-            showFeedback("เริ่มจับภาพหน้าจอสำหรับสลับหน้าอัตโนมัติแล้ว", isError = false)
-            if (shouldMinimize) {
-                moveTaskToBack(true)
+            try {
+                val intent = Intent(this, ScreenCaptureService::class.java).apply {
+                    action = ScreenCaptureService.ACTION_START
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+                }
+                ContextCompat.startForegroundService(this, intent)
+                showFeedback("เริ่มจับภาพหน้าจอสำหรับสลับหน้าอัตโนมัติแล้ว", isError = false)
+            } catch (_: Exception) {
+                showFeedback("ไม่สามารถเริ่มบริการจับภาพหน้าจอได้ กรุณาลองอีกครั้ง", isError = true)
             }
         } else {
-            showFeedback("ข้ามการจับภาพหน้าจอ (ยังใช้ D-Pad กดปุ่มและเปลี่ยนหน้าจากปุ่มลอยได้)", isError = false)
+            showFeedback(
+                "ไม่ได้รับสิทธิ์จับภาพหน้าจอ (หากกดปุ่มในกล่องขออนุญาตไม่ได้ ลองปิดแอปกรองแสงหน้าจอหรือปุ่มลอยของแอปอื่นชั่วคราวแล้วลองใหม่)",
+                isError = false,
+            )
         }
     }
 
     private val importJsonLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
+        finishExternalPrompt()
         if (uri != null) {
             importProfileFromUri(uri)
         }
@@ -123,6 +136,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         PadGridState.ensureInitialized(this)
+        if (savedInstanceState != null) {
+            awaitingExternalPrompt = savedInstanceState.getBoolean(KEY_AWAITING_PROMPT, false)
+            pendingCaptureAfterNotif = savedInstanceState.getBoolean(KEY_PENDING_NOTIF, false)
+        }
         setContentView(R.layout.activity_main)
 
         bindViews()
@@ -132,22 +149,38 @@ class MainActivity : AppCompatActivity() {
         renderState()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(KEY_AWAITING_PROMPT, awaitingExternalPrompt)
+        outState.putBoolean(KEY_PENDING_NOTIF, pendingCaptureAfterNotif)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onStart() {
         super.onStart()
+        PadGridState.setAppVisible(true)
         PadGridState.addListener(stateListener)
     }
 
     override fun onResume() {
         super.onResume()
+        if (!awaitingExternalPrompt) {
+            PadGridState.setOverlaysSuspended(false)
+        }
         renderState()
     }
 
     override fun onStop() {
         PadGridState.removeListener(stateListener)
+        PadGridState.setAppVisible(false)
         super.onStop()
     }
 
     override fun onDestroy() {
+        pendingLaunchRunnable = null
+        mainHandler.removeCallbacksAndMessages(null)
+        if (!isChangingConfigurations) {
+            PadGridState.setOverlaysSuspended(false)
+        }
         ioExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -230,13 +263,14 @@ class MainActivity : AppCompatActivity() {
                 startService(stopIntent)
                 showFeedback("หยุดการจับภาพหน้าจอแล้ว", isError = false)
             } else {
-                pendingMinimizeAfterCapture = false
                 requestCapturePermission()
             }
         }
 
         btnImportJson.setOnClickListener {
-            importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            launchWithSuspendedOverlays {
+                importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            }
         }
 
         btnGlyphXbox.setOnClickListener {
@@ -299,9 +333,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handlePrimaryAction() {
+        if (awaitingExternalPrompt) return
         val enabled = isAccessibilityServiceEnabled()
         if (!enabled) {
-            showFeedback("กรุณาเปิดสิทธิ์บริการ PadGrid ในหน้าการเข้าถึงก่อน", isError = true)
+            showFeedback("กรุณาเปิดสิทธิ์บริการ FGOCON ในหน้าการเข้าถึงก่อน", isError = true)
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             } catch (_: Exception) {
@@ -324,41 +359,93 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // Start overlay immediately without forcing the screen-capture permission prompt.
+        PadGridState.setOverlaysSuspended(false)
         PadGridState.setOverlayActive(true)
         if (PadGridState.prefs.autoMatchScene && !PadGridState.isCapturing) {
-            pendingMinimizeAfterCapture = true
-            requestCapturePermission()
+            showFeedback(
+                "เปิดโอเวอร์เลย์แล้ว (กด \"อนุญาต\" จับภาพหน้าจอเพิ่มภายหลังหากต้องการสลับหน้าอัตโนมัติ)",
+                isError = false,
+            )
         } else {
             showFeedback("เปิดโอเวอร์เลย์แล้ว สลับไปเปิดเกมที่ต้องการได้เลย", isError = false)
-            moveTaskToBack(true)
         }
+        moveTaskToBack(true)
+    }
+
+    private fun launchWithSuspendedOverlays(action: () -> Unit) {
+        if (awaitingExternalPrompt) return
+        awaitingExternalPrompt = true
+        PadGridState.setOverlaysSuspended(true)
+        scheduleDelayedPrompt(SUSPEND_PROMPT_DELAY_MS, action)
+    }
+
+    private fun scheduleDelayedPrompt(delayMs: Long, action: () -> Unit) {
+        pendingLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            pendingLaunchRunnable = null
+            if (isFinishing || isDestroyed) {
+                finishExternalPrompt()
+                return@Runnable
+            }
+            try {
+                action()
+            } catch (_: Exception) {
+                finishExternalPrompt()
+                showFeedback("ไม่สามารถเปิดหน้าต่างของระบบได้ กรุณาลองอีกครั้ง", isError = true)
+            }
+        }
+        pendingLaunchRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun finishExternalPrompt() {
+        pendingLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingLaunchRunnable = null
+        awaitingExternalPrompt = false
+        pendingCaptureAfterNotif = false
+        PadGridState.setOverlaysSuspended(false)
     }
 
     private fun requestCapturePermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                pendingCaptureAfterNotif = true
-                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
+        launchWithSuspendedOverlays {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    pendingCaptureAfterNotif = true
+                    notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    return@launchWithSuspendedOverlays
+                }
             }
+            launchMediaProjectionPrompt()
         }
-        launchMediaProjectionPrompt()
     }
 
     private fun launchMediaProjectionPrompt() {
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            manager.createScreenCaptureIntent(
-                MediaProjectionConfig.createConfigForDefaultDisplay()
-            )
+            try {
+                manager.createScreenCaptureIntent(
+                    MediaProjectionConfig.createConfigForDefaultDisplay()
+                )
+            } catch (_: Exception) {
+                manager.createScreenCaptureIntent()
+            }
         } else {
             manager.createScreenCaptureIntent()
         }
-        captureLauncher.launch(intent)
+        try {
+            captureLauncher.launch(intent)
+        } catch (_: Exception) {
+            finishExternalPrompt()
+            showFeedback(
+                "ไม่สามารถเปิดหน้าต่างขอสิทธิ์จับภาพหน้าจอได้ กรุณาลองปิดแอปปุ่มลอยอื่นชั่วคราวแล้วลองใหม่",
+                isError = true,
+            )
+        }
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
@@ -628,5 +715,12 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.getColor(this, if (isError) R.color.pg_red_text else R.color.pg_green_text)
         )
         tvFeedback.visibility = View.VISIBLE
+    }
+
+    companion object {
+        private const val KEY_AWAITING_PROMPT = "awaiting_external_prompt"
+        private const val KEY_PENDING_NOTIF = "pending_capture_after_notif"
+        private const val SUSPEND_PROMPT_DELAY_MS = 200L
+        private const val CHAIN_PROMPT_DELAY_MS = 120L
     }
 }

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PadGrid</string>
-    <string name="accessibility_service_label">PadGrid จอยทับหน้าจอ</string>
+    <string name="app_name">FGOCON</string>
+    <string name="accessibility_service_label">FGOCON จอยทับหน้าจอ</string>
     <string name="accessibility_service_description">ใช้รับปุ่มดิจิทัลจากจอยคอนโทรลเลอร์ (D-Pad, A/B/X/Y, LB/RB, LT/RT, Start, Select) เพื่อเลื่อนกรอบโฟกัสและสั่งแตะหรือปัดบนเมนูเกมมือถือแทนนิ้วมือ</string>
 
     <string name="header_subtitle">ควบคุมเมนูเกมมือถือด้วยจอยคอนโทรลเลอร์</string>
@@ -25,7 +25,7 @@
 
     <string name="section_profiles">โปรไฟล์เกม</string>
     <string name="btn_import_json">นำเข้า JSON</string>
-    <string name="profiles_empty">ยังไม่มีโปรไฟล์ กดนำเข้าไฟล์ .padgrid.json ที่ส่งออกจากเว็บ PadGrid</string>
+    <string name="profiles_empty">ยังไม่มีโปรไฟล์ กดนำเข้าไฟล์ .padgrid.json ที่ส่งออกจากเว็บ FGOCON</string>
     <string name="btn_delete_profile">ลบโปรไฟล์</string>
 
     <string name="section_settings">การตั้งค่าจอยและการจับคู่</string>
@@ -41,7 +41,7 @@
     <string name="setting_auto_match_desc">เทียบลายนิ้วมือภาพทุก 0.5 วินาที และสลับชุดปุ่มเมื่อภาพนิ่ง</string>
     <string name="setting_threshold_label">ความเหมือนขั้นต่ำสำหรับสลับหน้า</string>
 
-    <string name="setting_server_url_label">ลิงก์เว็บ PadGrid สำหรับสแกน AI (ไม่บังคับ)</string>
+    <string name="setting_server_url_label">ลิงก์เว็บ FGOCON สำหรับสแกน AI (ไม่บังคับ)</string>
     <string name="setting_server_url_hint">https://your-padgrid-app.run.app</string>
     <string name="setting_server_url_desc">รองรับเฉพาะ https:// ส่งภาพเฉพาะตอนกดสแกนที่ปุ่มลอย คีย์ API อยู่ฝั่งเซิร์ฟเวอร์เท่านั้น</string>
     <string name="btn_save_url">บันทึก</string>
@@ -52,9 +52,9 @@
     <string name="cta_start_overlay">เริ่มใช้งานโอเวอร์เลย์</string>
     <string name="cta_pause_overlay">พักโอเวอร์เลย์</string>
 
-    <string name="notif_channel_name">การจับภาพหน้าจอ PadGrid</string>
-    <string name="notif_channel_desc">แจ้งเตือนขณะที่ PadGrid อ่านหน้าจอเพื่อจับคู่เมนูเกมอัตโนมัติ</string>
-    <string name="notif_title">PadGrid กำลังจับภาพหน้าจอ</string>
+    <string name="notif_channel_name">การจับภาพหน้าจอ FGOCON</string>
+    <string name="notif_channel_desc">แจ้งเตือนขณะที่ FGOCON อ่านหน้าจอเพื่อจับคู่เมนูเกมอัตโนมัติ</string>
+    <string name="notif_title">FGOCON กำลังจับภาพหน้าจอ</string>
     <string name="notif_text">กำลังเทียบลายนิ้วมือภาพในเครื่องเพื่อสลับชุดปุ่มอัตโนมัติ</string>
     <string name="notif_action_stop">หยุด</string>
 
@@ -64,6 +64,6 @@
     <string name="menu_mode_nav">สลับเป็นโหมดนำทาง</string>
     <string name="menu_next_scene">เปลี่ยนหน้าจอถัดไป</string>
     <string name="menu_scan_ai">สแกนหน้าจอ (AI)</string>
-    <string name="menu_open_app">เปิดแอป PadGrid</string>
-    <string name="handle_content_desc">เมนูควบคุมลอย PadGrid</string>
+    <string name="menu_open_app">เปิดแอป FGOCON</string>
+    <string name="handle_content_desc">เมนูควบคุมลอย FGOCON</string>
 </resources>

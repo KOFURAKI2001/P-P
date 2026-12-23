@@ -537,7 +537,7 @@ export function ExportBridgeView({
           </div>
 
           {renderServerUrlCard(
-            'แอป Android ไม่เก็บคีย์ API ไว้ในไฟล์ APK หากต้องการกดสแกนหน้าจอเกมใหม่จากปุ่มลอยบนมือถือ ให้นำลิงก์ HTTPS ของเว็บ PadGrid ที่เผยแพร่แล้วไปวางในหน้าตั้งค่าของแอป'
+            'แอป Android ไม่เก็บคีย์ API ไว้ในไฟล์ APK หากต้องการกดสแกนหน้าจอเกมใหม่จากปุ่มลอยบนมือถือ ให้นำลิงก์ HTTPS ของเว็บ FGOCON ที่เผยแพร่แล้วไปวางในหน้าตั้งค่าของแอป'
           )}
 
           <div className="flex items-start gap-3 rounded-xl bg-[#12161F] border border-white/[0.08] p-4 text-xs leading-relaxed text-[#C6D0E0]">

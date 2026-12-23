@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" role="img" aria-label="FGOCON">
+  <rect x="6" y="6" width="96" height="96" rx="24" fill="#0B0E14" stroke="#F5A524" stroke-opacity="0.35" stroke-width="3" />
+  <!-- Shoulder triggers -->
+  <line x1="33" y1="30" x2="47" y2="30" stroke="#F5A524" stroke-width="5" stroke-linecap="round" />
+  <line x1="61" y1="30" x2="75" y2="30" stroke="#F5A524" stroke-width="5" stroke-linecap="round" />
+  <!-- Controller body -->
+  <path
+    d="M39 36 L69 36 C78.4 36 86 43.6 86 53 L86 57 C86 66.4 78.4 74 69 74 L39 74 C29.6 74 22 66.4 22 57 L22 53 C22 43.6 29.6 36 39 36 Z"
+    fill="#141923"
+    stroke="#F5A524"
+    stroke-width="5"
+    stroke-linejoin="round"
+  />
+  <!-- Left D-Pad -->
+  <path
+    d="M37.5 46 L42.5 46 L42.5 52.5 L49 52.5 L49 57.5 L42.5 57.5 L42.5 64 L37.5 64 L37.5 57.5 L31 57.5 L31 52.5 L37.5 52.5 Z"
+    fill="#F1F4F9"
+  />
+  <!-- Right diamond face buttons -->
+  <circle cx="67" cy="47.5" r="3.4" fill="#F1F4F9" />
+  <circle cx="67" cy="62.5" r="3.4" fill="#F1F4F9" />
+  <circle cx="59.5" cy="55" r="3.4" fill="#F1F4F9" />
+  <circle cx="74.5" cy="55" r="3.9" fill="#F5A524" />
+</svg>

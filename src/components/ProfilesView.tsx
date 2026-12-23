@@ -62,7 +62,7 @@ export function ProfilesView({
       const text = await file.text();
       const ok = onImportProfile(text);
       if (!ok) {
-        setImportError('ไฟล์ JSON ไม่ตรงตามรูปแบบโปรไฟล์ PadGrid');
+        setImportError('ไฟล์ JSON ไม่ตรงตามรูปแบบโปรไฟล์ FGOCON');
       }
     } catch {
       setImportError('ไม่สามารถอ่านไฟล์ที่เลือกได้');

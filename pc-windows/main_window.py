@@ -1037,9 +1037,15 @@ class MainWindow(QMainWindow):
         h_lay.setContentsMargins(18, 0, 18, 0)
         h_lay.setSpacing(20)
 
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(8)
+        brand_icon = QLabel()
+        brand_icon.setPixmap(build_app_icon(active=True).pixmap(26, 26))
+        brand_row.addWidget(brand_icon)
         brand = QLabel("FGOCON")
         brand.setObjectName("BrandTitle")
-        h_lay.addWidget(brand)
+        brand_row.addWidget(brand)
+        h_lay.addLayout(brand_row)
 
         self.lbl_header_status = QLabel("กำลังรอจอยคอนโทรลเลอร์")
         self.lbl_header_status.setObjectName("StatusLine")
@@ -1788,7 +1794,7 @@ class MainWindow(QMainWindow):
         p_lay.addWidget(_make_hairline())
 
         # Optional AI server URL
-        lbl_url = QLabel("ลิงก์เว็บ PadGrid สำหรับสแกน AI (ไม่บังคับ)")
+        lbl_url = QLabel("ลิงก์เว็บ FGOCON สำหรับสแกน AI (ไม่บังคับ)")
         lbl_url.setObjectName("SectionHeading")
         p_lay.addWidget(lbl_url)
 
@@ -1814,7 +1820,7 @@ class MainWindow(QMainWindow):
 
         win_note = QLabel(
             "ข้อควรทราบสำหรับ Windows: ตั้งเกมหรือโปรแกรมจำลองเป็นโหมด Windowed หรือ Borderless Fullscreen เพื่อให้เห็นโอเวอร์เลย์ "
-            "และหากเกมรันด้วยสิทธิ์ Administrator ให้คลิกขวาเปิด PadGrid แบบ Run as administrator เพื่อให้คลิกทำงานได้"
+            "และหากเกมรันด้วยสิทธิ์ Administrator ให้คลิกขวาเปิด FGOCON แบบ Run as administrator เพื่อให้คลิกทำงานได้"
         )
         win_note.setObjectName("MutedText")
         win_note.setWordWrap(True)
@@ -3246,9 +3252,9 @@ class MainWindow(QMainWindow):
     def _import_profile(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
             self,
-            "นำเข้าโปรไฟล์ PadGrid",
+            "นำเข้าโปรไฟล์ FGOCON",
             "",
-            "PadGrid Profile (*.json);;All Files (*)",
+            "FGOCON Profile (*.json);;All Files (*)",
         )
         if not path_str:
             return
@@ -3292,9 +3298,9 @@ class MainWindow(QMainWindow):
         slug = re.sub(r"[^\wก-๙-]+", "_", prof.name).strip("_") or "padgrid"
         path_str, _ = QFileDialog.getSaveFileName(
             self,
-            "ส่งออกโปรไฟล์ PadGrid",
+            "ส่งออกโปรไฟล์ FGOCON",
             f"{slug}.padgrid.json",
-            "PadGrid Profile (*.json)",
+            "FGOCON Profile (*.json)",
         )
         if not path_str:
             return
@@ -3369,7 +3375,7 @@ class MainWindow(QMainWindow):
         if self.is_scanning:
             return
         if not self.prefs.server_url:
-            msg = "กรุณาใส่ลิงก์เว็บ PadGrid ในแท็บตั้งค่าก่อนสแกนด้วย AI"
+            msg = "กรุณาใส่ลิงก์เว็บ FGOCON ในแท็บตั้งค่าก่อนสแกนด้วย AI"
             self._show_feedback(msg, is_error=True)
             self.overlay.show_banner(msg, is_error=True)
             return

@@ -4,40 +4,30 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Top-left amber L-bracket -->
+    <!-- Left and right shoulder triggers -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M30,44 L30,30 L44,30"
+        android:pathData="M33,30 L47,30 M61,30 L75,30"
         android:strokeWidth="5"
         android:strokeColor="#F5A524"
-        android:strokeLineCap="square"
-        android:strokeLineJoin="miter" />
-    <!-- Top-right amber L-bracket -->
+        android:strokeLineCap="round" />
+    <!-- Controller body shell -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M64,30 L78,30 L78,44"
+        android:fillColor="#141923"
+        android:pathData="M39,36 L69,36 C78.4,36 86,43.6 86,53 L86,57 C86,66.4 78.4,74 69,74 L39,74 C29.6,74 22,66.4 22,57 L22,53 C22,43.6 29.6,36 39,36 Z"
         android:strokeWidth="5"
         android:strokeColor="#F5A524"
-        android:strokeLineCap="square"
-        android:strokeLineJoin="miter" />
-    <!-- Bottom-left amber L-bracket -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M30,64 L30,78 L44,78"
-        android:strokeWidth="5"
-        android:strokeColor="#F5A524"
-        android:strokeLineCap="square"
-        android:strokeLineJoin="miter" />
-    <!-- Bottom-right amber L-bracket -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M64,78 L78,78 L78,64"
-        android:strokeWidth="5"
-        android:strokeColor="#F5A524"
-        android:strokeLineCap="square"
-        android:strokeLineJoin="miter" />
-    <!-- Center crisp D-pad cross -->
+        android:strokeLineJoin="round" />
+    <!-- Left D-Pad cross -->
     <path
         android:fillColor="#F1F4F9"
-        android:pathData="M50,40 L58,40 L58,50 L68,50 L68,58 L58,58 L58,68 L50,68 L50,58 L40,58 L40,50 L50,50 Z" />
+        android:pathData="M37.5,46 L42.5,46 L42.5,52.5 L49,52.5 L49,57.5 L42.5,57.5 L42.5,64 L37.5,64 L37.5,57.5 L31,57.5 L31,52.5 L37.5,52.5 Z" />
+    <!-- Right top/bottom/left face buttons -->
+    <path
+        android:fillColor="#F1F4F9"
+        android:pathData="M67,44.1 A3.4,3.4 0 1,0 67,50.9 A3.4,3.4 0 1,0 67,44.1 Z M67,59.1 A3.4,3.4 0 1,0 67,65.9 A3.4,3.4 0 1,0 67,59.1 Z M59.5,51.6 A3.4,3.4 0 1,0 59.5,58.4 A3.4,3.4 0 1,0 59.5,51.6 Z" />
+    <!-- Right primary amber action button -->
+    <path
+        android:fillColor="#F5A524"
+        android:pathData="M74.5,51.1 A3.9,3.9 0 1,0 74.5,58.9 A3.9,3.9 0 1,0 74.5,51.1 Z" />
 </vector>

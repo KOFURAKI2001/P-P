@@ -63,7 +63,7 @@ object AiScannerClient {
             val responseText = if (stream != null) readBoundedUtf8(stream) else ""
 
             if (code in 300..399) {
-                return ScanResult.Failure("เซิร์ฟเวอร์ส่งต่อลิงก์ กรุณาใช้ URL โดยตรงของเว็บ PadGrid")
+                return ScanResult.Failure("เซิร์ฟเวอร์ส่งต่อลิงก์ กรุณาใช้ URL โดยตรงของเว็บ FGOCON")
             }
             if (code !in 200..299) {
                 val serverErr = try {
@@ -94,7 +94,7 @@ object AiScannerClient {
         } catch (_: SocketTimeoutException) {
             ScanResult.Failure("เชื่อมต่อเซิร์ฟเวอร์หมดเวลา กรุณาลองใหม่")
         } catch (_: Exception) {
-            ScanResult.Failure("ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ PadGrid ได้")
+            ScanResult.Failure("ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ FGOCON ได้")
         } finally {
             conn?.disconnect()
         }

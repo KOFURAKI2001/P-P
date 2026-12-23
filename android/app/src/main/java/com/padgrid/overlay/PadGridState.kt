@@ -50,6 +50,14 @@ object PadGridState {
         private set
 
     @Volatile
+    var isAppVisible: Boolean = false
+        private set
+
+    @Volatile
+    var overlaysSuspended: Boolean = false
+        private set
+
+    @Volatile
     var overlayMode: OverlayMode = OverlayMode.NAVIGATE
         private set
 
@@ -150,8 +158,24 @@ object PadGridState {
         notifyListeners()
     }
 
+    fun shouldShowOverlay(): Boolean {
+        return isServiceConnected && !overlaysSuspended && !isAppVisible && (overlayActive || isScanning)
+    }
+
     fun setOverlayActive(active: Boolean) {
         overlayActive = active && isServiceConnected
+        notifyListeners()
+    }
+
+    fun setAppVisible(visible: Boolean) {
+        if (isAppVisible == visible) return
+        isAppVisible = visible
+        notifyListeners()
+    }
+
+    fun setOverlaysSuspended(suspended: Boolean) {
+        if (overlaysSuspended == suspended) return
+        overlaysSuspended = suspended
         notifyListeners()
     }
 

@@ -4,13 +4,29 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- Shoulder triggers -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M4,9 L4,4 L9,4 M15,4 L20,4 L20,9 M4,15 L4,20 L9,20 M15,20 L20,20 L20,15"
-        android:strokeWidth="2"
+        android:pathData="M5.5,5.2 L9.5,5.2 M14.5,5.2 L18.5,5.2"
+        android:strokeWidth="1.8"
         android:strokeColor="#F5A524"
-        android:strokeLineCap="square" />
+        android:strokeLineCap="round" />
+    <!-- Controller shell -->
+    <path
+        android:fillColor="#141923"
+        android:pathData="M7.6,7.5 L16.4,7.5 C19.5,7.5 22,10 22,13.1 C22,16.2 19.5,18.7 16.4,18.7 L7.6,18.7 C4.5,18.7 2,16.2 2,13.1 C2,10 4.5,7.5 7.6,7.5 Z"
+        android:strokeWidth="1.8"
+        android:strokeColor="#F5A524"
+        android:strokeLineJoin="round" />
+    <!-- D-Pad -->
     <path
         android:fillColor="#F1F4F9"
-        android:pathData="M10.5,8 L13.5,8 L13.5,10.5 L16,10.5 L16,13.5 L13.5,13.5 L13.5,16 L10.5,16 L10.5,13.5 L8,13.5 L8,10.5 L10.5,10.5 Z" />
+        android:pathData="M6.8,10.3 L8.6,10.3 L8.6,12.2 L10.5,12.2 L10.5,14 L8.6,14 L8.6,15.9 L6.8,15.9 L6.8,14 L4.9,14 L4.9,12.2 L6.8,12.2 Z" />
+    <!-- Face buttons -->
+    <path
+        android:fillColor="#F1F4F9"
+        android:pathData="M16,10.2 A1.1,1.1 0 1,0 16,12.4 A1.1,1.1 0 1,0 16,10.2 Z M16,13.8 A1.1,1.1 0 1,0 16,16 A1.1,1.1 0 1,0 16,13.8 Z M14.2,12 A1.1,1.1 0 1,0 14.2,14.2 A1.1,1.1 0 1,0 14.2,12 Z" />
+    <path
+        android:fillColor="#F5A524"
+        android:pathData="M17.9,11.9 A1.2,1.2 0 1,0 17.9,14.3 A1.2,1.2 0 1,0 17.9,11.9 Z" />
 </vector>

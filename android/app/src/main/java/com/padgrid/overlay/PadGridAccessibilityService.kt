@@ -54,14 +54,18 @@ class PadGridAccessibilityService : AccessibilityService() {
     private var menuScanAi: TextView? = null
     private var handleParams: WindowManager.LayoutParams? = null
     private var menuExpanded = false
+    private var overlaysAttached = false
 
     private var lastScrollMs = 0L
 
     private val stateListener: () -> Unit = {
-        overlayView?.syncFromState()
-        updateHandleAppearance()
         if (!PadGridState.overlayActive) {
             consumedKeys.clear()
+        }
+        syncOverlayAttachment()
+        if (overlaysAttached) {
+            overlayView?.syncFromState()
+            updateHandleAppearance()
         }
     }
 
@@ -69,9 +73,9 @@ class PadGridAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         PadGridState.ensureInitialized(this)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        attachOverlays()
         PadGridState.addListener(stateListener)
         PadGridState.setServiceConnected(true)
+        syncOverlayAttachment()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -95,6 +99,7 @@ class PadGridAccessibilityService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (!overlaysAttached) return
         val (sw, sh) = getRealScreenSize()
         overlayParams?.let { lp ->
             lp.width = sw
@@ -141,6 +146,16 @@ class PadGridAccessibilityService : AccessibilityService() {
                 windowManager.updateViewLayout(view, lp)
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun syncOverlayAttachment() {
+        val shouldShow = PadGridState.shouldShowOverlay()
+        if (shouldShow && !overlaysAttached) {
+            attachOverlays()
+            overlayView?.syncFromState()
+        } else if (!shouldShow && overlaysAttached) {
+            detachOverlays()
         }
     }
 
@@ -251,8 +266,7 @@ class PadGridAccessibilityService : AccessibilityService() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -319,8 +333,10 @@ class PadGridAccessibilityService : AccessibilityService() {
             menuToggleMode = toggleModeBtn
             menuScanAi = scanAiBtn
             handleParams = hLp
+            overlaysAttached = (overlayView != null || handleRoot != null)
             updateHandleAppearance()
         } catch (_: Exception) {
+            overlaysAttached = (overlayView != null)
         }
     }
 
@@ -350,6 +366,16 @@ class PadGridAccessibilityService : AccessibilityService() {
     private fun setMenuExpanded(expanded: Boolean) {
         menuExpanded = expanded
         menuPanel?.visibility = if (expanded) View.VISIBLE else View.GONE
+        val lp = handleParams
+        val root = handleRoot
+        if (lp != null && root != null) {
+            if (expanded) {
+                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            } else {
+                lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
+            }
+            safeUpdateView(root, lp)
+        }
         updateHandleAppearance()
         handleRoot?.post { clampHandlePosition() }
     }
@@ -409,6 +435,8 @@ class PadGridAccessibilityService : AccessibilityService() {
         handleButton = null
         menuPanel = null
         handleParams = null
+        menuExpanded = false
+        overlaysAttached = false
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -597,7 +625,7 @@ class PadGridAccessibilityService : AccessibilityService() {
         if (PadGridState.isScanning) return
         val serverUrl = PadGridState.prefs.serverUrl
         if (serverUrl.isBlank()) {
-            PadGridState.showBanner("กรุณาใส่ลิงก์เว็บ PadGrid ในแอปก่อน", isError = true)
+            PadGridState.showBanner("กรุณาใส่ลิงก์เว็บ FGOCON ในแอปก่อน", isError = true)
             return
         }
         val snapshot = ScreenCaptureService.captureLatestSnapshot()

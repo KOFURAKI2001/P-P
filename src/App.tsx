@@ -2184,9 +2184,10 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('studio')}
-          className="font-display text-lg font-bold tracking-tight text-[#F1F4F9] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-[#F1F4F9] whitespace-nowrap shrink-0"
         >
-          FGOCON
+          <img src="/fgocon-logo.svg" alt="" className="h-7 w-7 rounded-md shrink-0" />
+          <span>FGOCON</span>
         </button>
 
         <nav className="hidden md:flex items-center gap-6 text-sm" aria-label="เมนูหลัก">

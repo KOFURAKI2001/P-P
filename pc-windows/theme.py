@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 APP_STYLESHEET = """
@@ -295,35 +295,48 @@ QMenu::item:selected {
 
 
 def build_app_icon(active: bool = True) -> QIcon:
-    """Render the PadGrid amber L-bracket + D-pad icon directly with QPainter."""
+    """Render the FGOCON controller emblem directly with QPainter."""
     size = 64
     pm = QPixmap(size, size)
-    pm.fill(QColor("#0B0E14"))
+    pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     accent = QColor("#F5A524" if active else "#6E7B91")
-    pen = QPen(accent, 5.0)
-    pen.setCapStyle(Qt.PenCapStyle.SquareCap)
-    p.setPen(pen)
+    border_outer = QColor(accent)
+    border_outer.setAlpha(95 if active else 70)
 
-    m = 12
-    arm = 12
-    r = size - m
-    b = size - m
-    p.drawLine(m, m + arm, m, m)
-    p.drawLine(m, m, m + arm, m)
-    p.drawLine(r - arm, m, r, m)
-    p.drawLine(r, m, r, m + arm)
-    p.drawLine(m, b - arm, m, b)
-    p.drawLine(m, b, m + arm, b)
-    p.drawLine(r - arm, b, r, b)
-    p.drawLine(r, b, r, b - arm)
+    # Outer obsidian rounded badge
+    p.setPen(QPen(border_outer, 2.0))
+    p.setBrush(QColor("#0B0E14"))
+    p.drawRoundedRect(3, 3, size - 6, size - 6, 14, 14)
 
+    # Shoulder triggers
+    trig_pen = QPen(accent, 3.4)
+    trig_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(trig_pen)
+    p.drawLine(19, 17, 27, 17)
+    p.drawLine(37, 17, 45, 17)
+
+    # Controller shell
+    shell_pen = QPen(accent, 3.2)
+    shell_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(shell_pen)
+    p.setBrush(QColor("#141923"))
+    p.drawRoundedRect(12, 21, 40, 24, 12, 12)
+
+    # Left D-pad
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor("#F1F4F9"))
-    c = size // 2
-    p.drawRect(c - 4, c - 13, 8, 26)
-    p.drawRect(c - 13, c - 4, 26, 8)
+    p.drawRect(22, 27, 4, 12)
+    p.drawRect(18, 31, 12, 4)
+
+    # Right 2x2 diamond face buttons
+    p.drawEllipse(QRectF(38.0, 26.0, 4.5, 4.5))
+    p.drawEllipse(QRectF(38.0, 35.5, 4.5, 4.5))
+    p.drawEllipse(QRectF(33.5, 30.8, 4.5, 4.5))
+    p.setBrush(accent)
+    p.drawEllipse(QRectF(42.5, 30.5, 5.2, 5.2))
+
     p.end()
     return QIcon(pm)
