@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, Download, FolderArchive, Info, Loader2, ShieldAlert } from 'lucide-react';
+import { Check, Copy, Download, FolderArchive, Info, Loader2, Monitor, ShieldAlert } from 'lucide-react';
 import type { GameProfile, GameScene } from '../types';
 import {
   buildAdbScript,
@@ -14,20 +14,22 @@ interface ExportBridgeViewProps {
   onSelectScene: (id: string) => void;
 }
 
-type ExportFormat = 'apk' | 'json' | 'adb' | 'kotlin';
+type ExportFormat = 'pc' | 'apk' | 'json' | 'adb' | 'kotlin';
 
 export function ExportBridgeView({
   profile,
   activeScene,
   onSelectScene,
 }: ExportBridgeViewProps) {
-  const [format, setFormat] = useState<ExportFormat>('apk');
+  const [format, setFormat] = useState<ExportFormat>('pc');
   const [copied, setCopied] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [downloadingZip, setDownloadingZip] = useState(false);
-  const [zipStatus, setZipStatus] = useState<{ tone: 'success' | 'error'; text: string } | null>(
-    null
-  );
+  const [downloadingTarget, setDownloadingTarget] = useState<'pc' | 'apk' | null>(null);
+  const [zipStatus, setZipStatus] = useState<{
+    target: 'pc' | 'apk';
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const serverOrigin = useMemo(() => {
     if (typeof window === 'undefined') return '';
@@ -84,13 +86,16 @@ export function ExportBridgeView({
     });
   };
 
-  const handleDownloadAndroidZip = async () => {
-    if (downloadingZip) return;
-    setDownloadingZip(true);
+  const handleDownloadZip = async (target: 'pc' | 'apk') => {
+    if (downloadingTarget) return;
+    setDownloadingTarget(target);
     setZipStatus(null);
+    const endpoint = target === 'pc' ? '/api/pc-project.zip' : '/api/android-project.zip';
+    const downloadName =
+      target === 'pc' ? 'padgrid-windows-pc.zip' : 'padgrid-android-project.zip';
     try {
       const profileJson = buildProfileJson(profile);
-      const res = await fetch('/api/android-project.zip', {
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profileJson }),
@@ -103,40 +108,75 @@ export function ExportBridgeView({
         } catch {
           // Ignore non-JSON error body
         }
-        setZipStatus({ tone: 'error', text: message });
+        setZipStatus({ target, tone: 'error', text: message });
         return;
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'padgrid-android-project.zip';
+      a.download = downloadName;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       setZipStatus({
+        target,
         tone: 'success',
         text: `ดาวน์โหลดแล้ว (ฝังโปรไฟล์ "${profile.name}" เรียบร้อย)`,
       });
     } catch {
       setZipStatus({
+        target,
         tone: 'error',
         text: 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อแพ็กไฟล์ ZIP ได้ กรุณาลองใหม่อีกครั้ง',
       });
     } finally {
-      setDownloadingZip(false);
+      setDownloadingTarget(null);
     }
   };
+
+  const isCodeTab = format === 'json' || format === 'adb' || format === 'kotlin';
+
+  const renderServerUrlCard = (note: string) => (
+    <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-5">
+      <h3 className="text-sm font-semibold text-[#F1F4F9]">
+        ลิงก์เซิร์ฟเวอร์สำหรับสแกนหน้าจอด้วย AI (ไม่บังคับ)
+      </h3>
+      <p className="mt-1 text-xs leading-relaxed text-[#94A0B4]">{note}</p>
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="min-w-0 flex-1 overflow-x-auto rounded-lg bg-[#07090E] border border-white/[0.08] px-3 py-2 font-mono text-xs text-[#D8E1EE]">
+          {serverOrigin || 'https://...'}
+        </div>
+        <button
+          type="button"
+          onClick={handleCopyUrl}
+          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#171C27] px-3.5 py-2 text-xs font-semibold text-[#F1F4F9] border border-white/12 hover:bg-[#212838] transition-colors whitespace-nowrap shrink-0"
+        >
+          {copiedUrl ? (
+            <>
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
+              <span>คัดลอกลิงก์แล้ว</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3.5 w-3.5" />
+              <span>คัดลอกลิงก์</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="mx-auto w-full max-w-5xl px-6 py-8">
       <div className="border-b border-white/[0.08] pb-5">
         <h1 className="font-display text-2xl font-bold text-[#F1F4F9]">
-          ส่งออกพิกัดและสร้างแอป Android
+          ส่งออกพิกัดและดาวน์โหลดแอป PC / Android
         </h1>
         <p className="mt-1 text-sm text-[#94A0B4]">
-          ดาวน์โหลดโปรเจกต์ Android (Kotlin) สำหรับบิลด์เป็นไฟล์ APK หรือส่งออกโปรไฟล์ JSON เพื่อนำไปใช้งานบนมือถือจริง
+          เลือกดาวน์โหลดโปรแกรม Windows PC (.exe / Python), โปรเจกต์ Android (.apk) หรือไฟล์โปรไฟล์ JSON ที่ใช้ร่วมกันได้ทุกแพลตฟอร์ม
         </p>
       </div>
 
@@ -145,6 +185,7 @@ export function ExportBridgeView({
         <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#12161F] p-1 border border-white/10">
           {(
             [
+              { id: 'pc', label: 'โปรแกรม PC (Windows)' },
               { id: 'apk', label: 'ชุดสร้าง APK' },
               { id: 'json', label: 'โปรไฟล์ JSON' },
               { id: 'adb', label: 'คำสั่ง ADB / Termux' },
@@ -166,7 +207,7 @@ export function ExportBridgeView({
           ))}
         </div>
 
-        {format !== 'apk' && (
+        {isCodeTab && (
           <div className="flex flex-wrap items-center gap-2">
             {format !== 'json' && (
               <select
@@ -218,9 +259,159 @@ export function ExportBridgeView({
         )}
       </div>
 
-      {format === 'apk' ? (
+      {format === 'pc' && (
         <div className="mt-6 space-y-6">
-          {/* Primary ZIP package panel */}
+          <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6">
+            <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[#F1F4F9]">
+                  <Monitor className="h-4 w-4 text-[#F5A524] shrink-0" />
+                  <h2 className="text-base font-semibold">FGOCON สำหรับ Windows 10 / 11</h2>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#94A0B4]">
+                  โอเวอร์เลย์โปร่งใสทะลุสัมผัสเกาะติดหน้าต่างเกม (รองรับ scrcpy, BlueStacks, LDPlayer, MuMu และเกม PC)
+                  อ่านจอยและแกนอนาล็อกได้ครบ 100% (XInput + SDL2) จับคู่หน้าจอในเธรดเบื้องหลังไม่ทำให้ค้าง,
+                  เครื่องมือวาดโซนเลื่อนเมนู (Scroll Zone), โหมด ADB ตรง
+                  และเวิร์กโฟลว์สร้างไฟล์ <span className="font-mono text-[#D8E1EE]">FGOCON.exe</span>
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[#C6D0E0]">
+                  <span className="font-semibold text-white">{profile.name}</span>
+                  <span aria-hidden="true" className="text-[#6E7B91]">·</span>
+                  <span className="tabular-nums">{profileStats.totalScenes} หน้าจอ</span>
+                  <span aria-hidden="true" className="text-[#6E7B91]">·</span>
+                  <span className="tabular-nums">{profileStats.totalButtons} ปุ่ม</span>
+                  <span aria-hidden="true" className="text-[#6E7B91]">·</span>
+                  <span className="tabular-nums">
+                    มีลายนิ้วมือภาพ {profileStats.fingerprinted}/{profileStats.totalScenes} หน้า
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-stretch sm:items-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadZip('pc')}
+                  disabled={downloadingTarget !== null}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#F5A524] px-5 py-3 text-sm font-semibold text-[#0B0E14] hover:bg-[#FFB642] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+                >
+                  {downloadingTarget === 'pc' ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>กำลังแพ็กไฟล์ ZIP...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-4 w-4" />
+                      <span>ดาวน์โหลดชุดโปรแกรม Windows (.zip)</span>
+                    </>
+                  )}
+                </button>
+                {zipStatus?.target === 'pc' && (
+                  <p
+                    className={`text-xs ${
+                      zipStatus.tone === 'error' ? 'text-red-400' : 'text-emerald-400'
+                    }`}
+                  >
+                    {zipStatus.text}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-start gap-2.5 border-t border-white/[0.06] pt-4 text-xs leading-relaxed text-[#94A0B4]">
+              <Info className="mt-0.5 h-3.5 w-3.5 text-[#F5A524] shrink-0" />
+              <p>
+                พื้นที่ทำงานฝั่งเว็บเป็นระบบ Linux จึงไม่สามารถคอมไพล์ไฟล์ <span className="font-mono text-[#D8E1EE]">.exe</span>{' '}
+                โดยตรงในหน้านี้ได้ คุณสามารถรันได้ทันทีบน Windows ผ่าน <span className="font-mono text-[#D8E1EE]">run.bat</span>{' '}
+                หรือให้ GitHub Actions บิลด์ <span className="font-mono text-[#D8E1EE]">FGOCON.exe</span> ให้ฟรีบนคลาวด์
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <section className="rounded-xl bg-[#12161F] border border-white/[0.08] p-5">
+              <h3 className="text-sm font-semibold text-[#F1F4F9]">
+                วิธี A: รับไฟล์ FGOCON.exe จาก GitHub Actions (แนะนำ)
+              </h3>
+              <p className="mt-1 text-xs text-[#94A0B4]">ไม่ต้องติดตั้ง Python บนเครื่อง</p>
+              <ol className="mt-4 divide-y divide-white/[0.06] text-xs leading-relaxed text-[#C6D0E0]">
+                <li className="flex gap-3 pb-3">
+                  <span className="font-mono font-semibold text-[#F5A524] tabular-nums">01</span>
+                  <span>ซิงก์โปรเจกต์ขึ้น GitHub (หรือแตกไฟล์ ZIP แล้วอัปโหลดขึ้นรีโปใหม่พร้อมโฟลเดอร์เวิร์กโฟลว์)</span>
+                </li>
+                <li className="flex gap-3 py-3">
+                  <span className="font-mono font-semibold text-[#F5A524] tabular-nums">02</span>
+                  <span>
+                    เปิดแท็บ <span className="font-semibold text-white">Actions</span> เลือก{' '}
+                    <span className="font-semibold text-white">Build Windows EXE</span> แล้วกด{' '}
+                    <span className="font-semibold text-white">Run workflow</span>
+                  </span>
+                </li>
+                <li className="flex gap-3 pt-3">
+                  <span className="font-mono font-semibold text-[#F5A524] tabular-nums">03</span>
+                  <span>
+                    ดาวน์โหลดไฟล์ <span className="font-mono text-white">FGOCON-Windows-exe</span> แตกไฟล์แล้วดับเบิลคลิก{' '}
+                    <span className="font-mono text-white">FGOCON.exe</span> ได้ทันที
+                  </span>
+                </li>
+              </ol>
+            </section>
+
+            <section className="rounded-xl bg-[#12161F] border border-white/[0.08] p-5">
+              <h3 className="text-sm font-semibold text-[#F1F4F9]">
+                วิธี B: รันทันทีด้วย Python บน Windows
+              </h3>
+              <p className="mt-1 text-xs text-[#94A0B4]">เหมาะสำหรับทดสอบหรือปรับแก้โค้ดเอง (Python 3.10 ขึ้นไป แนะนำ 3.12)</p>
+              <ol className="mt-4 divide-y divide-white/[0.06] text-xs leading-relaxed text-[#C6D0E0]">
+                <li className="flex gap-3 pb-3">
+                  <span className="font-mono font-semibold text-[#F5A524] tabular-nums">01</span>
+                  <span>แตกไฟล์ ZIP ให้ครบทุกไฟล์แล้วเปิดโฟลเดอร์ย่อย <span className="font-mono text-white">pc-windows</span></span>
+                </li>
+                <li className="flex gap-3 py-3">
+                  <span className="font-mono font-semibold text-[#F5A524] tabular-nums">02</span>
+                  <span>
+                    ดับเบิลคลิก <span className="font-mono text-white">run.bat</span> (หาก Windows เตือนกด More info → Run anyway)
+                    ครั้งแรกจะดาวน์โหลดไลบรารีประมาณ 1–3 นาทีแล้วเปิดโปรแกรมอัตโนมัติ
+                  </span>
+                </li>
+                <li className="flex gap-3 pt-3">
+                  <span className="font-mono font-semibold text-[#F5A524] tabular-nums">03</span>
+                  <span>
+                    หากอยากคอมไพล์เป็นไฟล์ <span className="font-mono text-white">.exe</span> เองบนเครื่อง ให้ดับเบิลคลิก{' '}
+                    <span className="font-mono text-white">build_exe.bat</span>
+                  </span>
+                </li>
+              </ol>
+            </section>
+          </div>
+
+          {renderServerUrlCard(
+            'โปรแกรม PC ไม่เก็บคีย์ API ไว้ในเครื่อง หากต้องการกด F9 เพื่อสแกนหน้าต่างเกมด้วย AI ให้วางลิงก์ HTTPS ของเว็บที่เผยแพร่แล้ว (หรือ http://127.0.0.1:3000 หากรันเซิร์ฟเวอร์ในเครื่องเดียวกัน)'
+          )}
+
+          <div className="flex items-start gap-3 rounded-xl bg-[#12161F] border border-white/[0.08] p-4 text-xs leading-relaxed text-[#C6D0E0]">
+            <ShieldAlert className="mt-0.5 h-4 w-4 text-[#F5A524] shrink-0" />
+            <div className="space-y-1.5">
+              <p>
+                <span className="font-semibold text-white">โหมดหน้าจอและสิทธิ์ Windows:</span>{' '}
+                ตั้งเกมหรือโปรแกรมจำลองเป็นโหมด <span className="text-white">Windowed</span> หรือ{' '}
+                <span className="text-white">Borderless Fullscreen</span> เพื่อให้มองเห็นโอเวอร์เลย์
+                และหากเกมรันด้วยสิทธิ์ผู้ดูแลระบบ ให้คลิกขวาเปิด FGOCON แบบ{' '}
+                <span className="text-white">Run as administrator</span>
+              </p>
+              <p className="text-[#94A0B4]">
+                <span className="font-semibold text-[#C6D0E0]">คีย์ลัดหลัก:</span>{' '}
+                <span className="font-mono text-[#D8E1EE]">F8</span> หรือ <span className="text-[#D8E1EE]">Select + Start</span> พัก/เปิดโอเวอร์เลย์ ·{' '}
+                <span className="font-mono text-[#D8E1EE]">F9</span> สแกนหน้าจอด้วย AI ·{' '}
+                <span className="font-mono text-[#D8E1EE]">F10</span> หรือ <span className="text-[#D8E1EE]">Select / R3</span> สลับโหมดเคอร์เซอร์
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {format === 'apk' && (
+        <div className="mt-6 space-y-6">
           <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6">
             <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
               <div className="min-w-0">
@@ -253,11 +444,11 @@ export function ExportBridgeView({
               <div className="flex flex-col items-stretch sm:items-end gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={handleDownloadAndroidZip}
-                  disabled={downloadingZip}
+                  onClick={() => handleDownloadZip('apk')}
+                  disabled={downloadingTarget !== null}
                   className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#F5A524] px-5 py-3 text-sm font-semibold text-[#0B0E14] hover:bg-[#FFB642] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
                 >
-                  {downloadingZip ? (
+                  {downloadingTarget === 'apk' ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
                       <span>กำลังแพ็กไฟล์ ZIP...</span>
@@ -269,7 +460,7 @@ export function ExportBridgeView({
                     </>
                   )}
                 </button>
-                {zipStatus && (
+                {zipStatus?.target === 'apk' && (
                   <p
                     className={`text-xs ${
                       zipStatus.tone === 'error' ? 'text-red-400' : 'text-emerald-400'
@@ -281,7 +472,6 @@ export function ExportBridgeView({
               </div>
             </div>
 
-            {/* Honest environment note */}
             <div className="mt-5 flex items-start gap-2.5 border-t border-white/[0.06] pt-4 text-xs leading-relaxed text-[#94A0B4]">
               <Info className="mt-0.5 h-3.5 w-3.5 text-[#F5A524] shrink-0" />
               <p>
@@ -292,21 +482,16 @@ export function ExportBridgeView({
             </div>
           </div>
 
-          {/* 3-step build guides */}
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
             <section className="rounded-xl bg-[#12161F] border border-white/[0.08] p-5">
               <h3 className="text-sm font-semibold text-[#F1F4F9]">
                 วิธี A: สร้าง APK บน GitHub Actions (แนะนำ)
               </h3>
-              <p className="mt-1 text-xs text-[#94A0B4]">
-                ไม่ต้องติดตั้งโปรแกรมบนคอมพิวเตอร์
-              </p>
+              <p className="mt-1 text-xs text-[#94A0B4]">ไม่ต้องติดตั้งโปรแกรมบนคอมพิวเตอร์</p>
               <ol className="mt-4 divide-y divide-white/[0.06] text-xs leading-relaxed text-[#C6D0E0]">
                 <li className="flex gap-3 pb-3">
                   <span className="font-mono font-semibold text-[#F5A524] tabular-nums">01</span>
-                  <span>
-                    ซิงก์โปรเจกต์ขึ้น GitHub (หรือแตกไฟล์ ZIP แล้วอัปโหลดขึ้นรีโปใหม่พร้อมโฟลเดอร์เวิร์กโฟลว์ที่แนบไป)
-                  </span>
+                  <span>ซิงก์โปรเจกต์ขึ้น GitHub (หรือแตกไฟล์ ZIP แล้วอัปโหลดขึ้นรีโปใหม่พร้อมโฟลเดอร์เวิร์กโฟลว์ที่แนบไป)</span>
                 </li>
                 <li className="flex gap-3 py-3">
                   <span className="font-mono font-semibold text-[#F5A524] tabular-nums">02</span>
@@ -330,9 +515,7 @@ export function ExportBridgeView({
               <h3 className="text-sm font-semibold text-[#F1F4F9]">
                 วิธี B: บิลด์ด้วย Android Studio
               </h3>
-              <p className="mt-1 text-xs text-[#94A0B4]">
-                เหมาะสำหรับปรับแต่งโค้ดหรือเซ็นไฟล์ Release เอง
-              </p>
+              <p className="mt-1 text-xs text-[#94A0B4]">เหมาะสำหรับปรับแต่งโค้ดหรือเซ็นไฟล์ Release เอง</p>
               <ol className="mt-4 divide-y divide-white/[0.06] text-xs leading-relaxed text-[#C6D0E0]">
                 <li className="flex gap-3 pb-3">
                   <span className="font-mono font-semibold text-[#F5A524] tabular-nums">01</span>
@@ -353,40 +536,10 @@ export function ExportBridgeView({
             </section>
           </div>
 
-          {/* Optional AI scan server URL */}
-          <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-5">
-            <h3 className="text-sm font-semibold text-[#F1F4F9]">
-              ลิงก์เซิร์ฟเวอร์สำหรับสแกนหน้าจอด้วย AI บนมือถือ (ไม่บังคับ)
-            </h3>
-            <p className="mt-1 text-xs leading-relaxed text-[#94A0B4]">
-              แอป Android ไม่เก็บคีย์ API ไว้ในไฟล์ APK หากต้องการกดสแกนหน้าจอเกมใหม่จากปุ่มลอยบนมือถือ
-              ให้นำลิงก์ HTTPS ของเว็บ PadGrid ที่เผยแพร่แล้วไปวางในหน้าตั้งค่าของแอป
-            </p>
-            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-              <div className="min-w-0 flex-1 overflow-x-auto rounded-lg bg-[#07090E] border border-white/[0.08] px-3 py-2 font-mono text-xs text-[#D8E1EE]">
-                {serverOrigin || 'https://...'}
-              </div>
-              <button
-                type="button"
-                onClick={handleCopyUrl}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#171C27] px-3.5 py-2 text-xs font-semibold text-[#F1F4F9] border border-white/12 hover:bg-[#212838] transition-colors whitespace-nowrap shrink-0"
-              >
-                {copiedUrl ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>คัดลอกลิงก์แล้ว</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" />
-                    <span>คัดลอกลิงก์</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
+          {renderServerUrlCard(
+            'แอป Android ไม่เก็บคีย์ API ไว้ในไฟล์ APK หากต้องการกดสแกนหน้าจอเกมใหม่จากปุ่มลอยบนมือถือ ให้นำลิงก์ HTTPS ของเว็บ PadGrid ที่เผยแพร่แล้วไปวางในหน้าตั้งค่าของแอป'
+          )}
 
-          {/* Android caveats */}
           <div className="flex items-start gap-3 rounded-xl bg-[#12161F] border border-white/[0.08] p-4 text-xs leading-relaxed text-[#C6D0E0]">
             <ShieldAlert className="mt-0.5 h-4 w-4 text-[#F5A524] shrink-0" />
             <div className="space-y-1.5">
@@ -403,21 +556,21 @@ export function ExportBridgeView({
             </div>
           </div>
         </div>
-      ) : (
+      )}
+
+      {isCodeTab && (
         <>
-          {/* Honest browser sandbox note */}
           <div className="mt-5 flex items-start gap-3 rounded-xl bg-[#12161F] border border-white/[0.08] p-4 text-xs leading-relaxed text-[#C6D0E0]">
             <Info className="mt-0.5 h-4 w-4 text-[#F5A524] shrink-0" />
             <p>
-              เนื่องจากข้อจำกัดด้านความปลอดภัยของเว็บเบราว์เซอร์ เว็บแอปไม่สามารถวาดกรอบทับหรือสั่งแตะเข้าไปในแอปเกม
-              Android/iOS อื่นบนเครื่องได้โดยตรง คุณสามารถส่งออกไฟล์ <span className="font-semibold text-white">.padgrid.json</span>{' '}
-              เพื่อนำไปนำเข้าในแอป Android จากแท็บ <span className="font-semibold text-white">ชุดสร้าง APK</span>{' '}
+              คุณสามารถส่งออกไฟล์ <span className="font-semibold text-white">.padgrid.json</span>{' '}
+              เพื่อนำไปนำเข้าได้ทั้งใน <span className="font-semibold text-white">โปรแกรม PC (Windows)</span>{' '}
+              และ <span className="font-semibold text-white">แอป Android (APK)</span>{' '}
               หรือใช้คำสั่ง <span className="font-semibold text-white">ADB / Termux</span> และโค้ดเริ่มต้น{' '}
               <span className="font-semibold text-white">Android Kotlin</span> ด้านล่างได้
             </p>
           </div>
 
-          {/* Metadata line */}
           <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-[#94A0B4]">
             <span className="font-mono">{filename}</span>
             <span aria-hidden="true">·</span>
@@ -428,7 +581,6 @@ export function ExportBridgeView({
             </span>
           </div>
 
-          {/* Code block */}
           <pre className="mt-2 max-h-[540px] overflow-auto rounded-xl bg-[#07090E] border border-white/[0.08] p-4 font-mono text-xs leading-relaxed text-[#D8E1EE]">
             <code>{output}</code>
           </pre>

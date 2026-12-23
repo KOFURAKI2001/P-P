@@ -1,5 +1,5 @@
 import type { GameProfile, GameScene } from '../types';
-import { getBoxCenter, toPixelCoords } from './spatialNav';
+import { getBoxCenter, getButtonShortcuts, toPixelCoords } from './spatialNav';
 
 export function buildProfileJson(profile: GameProfile): string {
   const payload = {
@@ -9,13 +9,61 @@ export function buildProfileJson(profile: GameProfile): string {
     orientation: profile.orientation,
     targetWidth: profile.targetWidth,
     targetHeight: profile.targetHeight,
-    scenes: profile.scenes.map((scene) => ({
-      id: scene.id,
-      name: scene.name,
-      orientation: scene.orientation,
-      defaultFocusId: scene.defaultFocusId,
-      ...(scene.fingerprint ? { fingerprint: scene.fingerprint } : {}),
-      buttons: scene.buttons.map((btn) => {
+    scenes: profile.scenes.map((scene) => {
+      const validIds = new Set(profile.scenes.map((sc) => sc.id));
+      const cleanFolder =
+        typeof scene.folder === 'string' ? scene.folder.trim().slice(0, 40) : '';
+      const cleanNextIds = Array.isArray(scene.nextSceneIds)
+        ? Array.from(
+            new Set(
+              scene.nextSceneIds
+                .filter((tid): tid is string => typeof tid === 'string')
+                .map((tid) => tid.trim().slice(0, 64))
+                .filter((tid) => tid.length > 0 && tid !== scene.id && validIds.has(tid))
+            )
+          ).slice(0, 128)
+        : [];
+
+      return {
+        id: scene.id,
+        name: scene.name,
+        orientation: scene.orientation,
+        ...(cleanFolder ? { folder: cleanFolder } : {}),
+        ...(Array.isArray(scene.groupSwitchKeys) && scene.groupSwitchKeys.length > 0
+          ? { groupSwitchKeys: Array.from(new Set(scene.groupSwitchKeys)) }
+          : {}),
+        defaultFocusId: scene.defaultFocusId,
+        ...(scene.fingerprint ? { fingerprint: scene.fingerprint } : {}),
+        ...(scene.scrollZones && scene.scrollZones.length > 0
+          ? {
+              scrollZones: scene.scrollZones.map((z) => ({
+                id: z.id,
+                label: z.label,
+                axis: z.axis,
+                style: z.style,
+                distancePct: z.distancePct,
+                durationMs: z.durationMs,
+                wheelSteps: z.wheelSteps,
+                invert: z.invert,
+                triggers: z.triggers,
+                box: z.box,
+              })),
+            }
+          : {}),
+        ...(scene.autoMatchEnabled === false ? { autoMatchEnabled: false } : {}),
+        ...(scene.matchRegions && scene.matchRegions.length > 0
+          ? {
+              matchRegions: scene.matchRegions.map((r) => ({
+                id: r.id,
+                label: r.label,
+                mode: r.mode,
+                box: r.box,
+                ...(r.mode === 'include' && r.patch ? { patch: r.patch } : {}),
+              })),
+            }
+          : {}),
+        ...(cleanNextIds.length > 0 ? { nextSceneIds: cleanNextIds } : {}),
+        buttons: scene.buttons.map((btn) => {
         const center = getBoxCenter(btn.box);
         const { px, py } = toPixelCoords(
           center.x,
@@ -23,11 +71,15 @@ export function buildProfileJson(profile: GameProfile): string {
           profile.targetWidth,
           profile.targetHeight
         );
+        const allShortcuts = getButtonShortcuts(btn);
+        const primaryShortcut = allShortcuts[0] ?? 'NONE';
+        const extraShortcuts = allShortcuts.slice(1);
         return {
           id: btn.id,
           label: btn.label,
           category: btn.category,
-          shortcut: btn.shortcut,
+          shortcut: primaryShortcut,
+          ...(extraShortcuts.length > 0 ? { extraShortcuts } : {}),
           gesture: btn.gesture,
           box: btn.box,
           tapPixel: { x: px, y: py },
@@ -35,9 +87,12 @@ export function buildProfileJson(profile: GameProfile): string {
           ...(btn.navOverrides && Object.keys(btn.navOverrides).length > 0
             ? { navOverrides: btn.navOverrides }
             : {}),
+          ...(btn.shortcutOnly ? { shortcutOnly: true } : {}),
+          ...(btn.navGroup === 2 ? { navGroup: 2 } : {}),
         };
       }),
-    })),
+      };
+    }),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -59,7 +114,8 @@ export function buildAdbScript(profile: GameProfile, scene: GameScene): string {
   for (const btn of scene.buttons) {
     const c = getBoxCenter(btn.box);
     const { px, py } = toPixelCoords(c.x, c.y, profile.targetWidth, profile.targetHeight);
-    const shortcutNote = btn.shortcut !== 'NONE' ? ` [ลัด: ${btn.shortcut}]` : '';
+    const allShortcuts = getButtonShortcuts(btn);
+    const shortcutNote = allShortcuts.length > 0 ? ` [ลัด: ${allShortcuts.join(', ')}]` : '';
     lines.push(`# ${btn.label}${shortcutNote}`);
     if (btn.gesture === 'hold') {
       lines.push(`adb shell input swipe ${px} ${py} ${px} ${py} 450`);
@@ -85,7 +141,10 @@ export function buildKotlinService(profile: GameProfile, scene: GameScene): stri
       const nx = (c.x / 1000).toFixed(4);
       const ny = (c.y / 1000).toFixed(4);
       const holdMs = btn.gesture === 'hold' ? 450 : 45;
-      return `        VirtualNode("${escapeKotlin(btn.id)}", "${escapeKotlin(btn.label)}", ${nx}f, ${ny}f, "${btn.shortcut}", ${holdMs}L)`;
+      const allShortcuts = getButtonShortcuts(btn);
+      const primaryShortcut = allShortcuts[0] ?? 'NONE';
+      const ktList = allShortcuts.map((k) => `"${k}"`).join(', ');
+      return `        VirtualNode("${escapeKotlin(btn.id)}", "${escapeKotlin(btn.label)}", ${nx}f, ${ny}f, "${primaryShortcut}", ${holdMs}L, listOf(${ktList}))`;
     })
     .join(',\n');
 
@@ -110,7 +169,8 @@ data class VirtualNode(
     val nx: Float, // 0f..1f จากขอบซ้าย
     val ny: Float, // 0f..1f จากขอบบน
     val shortcut: String = "NONE",
-    val holdMs: Long = 45L
+    val holdMs: Long = 45L,
+    val shortcuts: List<String> = if (shortcut != "NONE") listOf(shortcut) else emptyList()
 )
 
 class PadGridService : AccessibilityService() {
@@ -144,7 +204,7 @@ ${nodeEntries || '        // เพิ่มปุ่มจากการสแ
         }
 
         if (shortcutMatch != null) {
-            val target = nodes.firstOrNull { it.shortcut == shortcutMatch }
+            val target = nodes.firstOrNull { shortcutMatch in it.shortcuts || it.shortcut == shortcutMatch }
             if (target != null) {
                 dispatchTap(target)
                 return true

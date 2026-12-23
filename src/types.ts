@@ -29,17 +29,55 @@ export type Direction = 'up' | 'down' | 'left' | 'right';
 
 export type NavOverrides = Partial<Record<Direction, string>>;
 
+export type NavGroup = 1 | 2;
+
 export interface VirtualButton {
   id: string;
   label: string;
   category: ButtonCategory;
   shortcut: ShortcutKey;
+  /** Optional additional shortcut keys bound to the same button (all keys trigger it) */
+  extraShortcuts?: Exclude<ShortcutKey, 'NONE'>[];
   gesture: GestureType;
   box: Box2D;
   /** Optional scene ID to jump to when activated */
   targetSceneId?: string;
   /** Optional explicit neighbor overrides for irregular menus */
   navOverrides?: NavOverrides;
+  /** When true, exclude button from D-pad / analog navigation and default focus (shortcut key only) */
+  shortcutOnly?: boolean;
+  /** Optional navigation ring/group (1 or 2; defaults to 1 when omitted) */
+  navGroup?: NavGroup;
+}
+
+export type ScrollAxis = 'vertical' | 'horizontal';
+
+export type ScrollStyle = 'inherit' | 'drag' | 'wheel';
+
+export type ScrollTrigger = 'right_stick' | 'triggers' | 'bumpers' | 'edge';
+
+export interface ScrollZone {
+  id: string;
+  label: string;
+  box: Box2D;
+  axis: ScrollAxis;
+  style: ScrollStyle;
+  /** 20..90% of zone span per scroll swipe */
+  distancePct: number;
+  /** 80..600 ms gesture duration */
+  durationMs: number;
+  /** 1..10 mouse wheel steps */
+  wheelSteps: number;
+  invert: boolean;
+  triggers: ScrollTrigger[];
+}
+
+export interface ScrollTrail {
+  id: number;
+  sx: number;
+  sy: number;
+  ex: number;
+  ey: number;
 }
 
 export type DemoSceneKind =
@@ -69,6 +107,31 @@ export interface SceneMatchCandidate {
   /** 0..1 similarity score */
   score: number;
   matched: boolean;
+  /** Whether this result came from linked transition targets or full-profile fallback */
+  scope?: 'linked' | 'global';
+  checkedCount?: number;
+}
+
+export type MatchRegionMode = 'include' | 'ignore';
+
+export interface RegionPatch {
+  w: number;
+  h: number;
+  /** Base64-encoded Uint8Array (0..255) per channel */
+  luma: string;
+  edge: string;
+  r: string;
+  g: string;
+  b: string;
+}
+
+export interface MatchRegion {
+  id: string;
+  label: string;
+  mode: MatchRegionMode;
+  box: Box2D;
+  /** High-res mini-patch (16x10) captured inside include regions for sharp separation */
+  patch?: RegionPatch;
 }
 
 export interface GameScene {
@@ -84,6 +147,18 @@ export interface GameScene {
   /** Optional fallback background asset for demo scenes */
   backdropUrl?: string;
   buttons: VirtualButton[];
+  /** Optional scrollable menu regions used by FGOCON PC / compatible clients */
+  scrollZones?: ScrollZone[];
+  /** Optional per-scene toggle; defaults to true when omitted */
+  autoMatchEnabled?: boolean;
+  /** Optional ROI boxes: include (match only inside) or ignore (mask out) */
+  matchRegions?: MatchRegion[];
+  /** Optional manual outgoing scene IDs for fast linked-first scene matching */
+  nextSceneIds?: string[];
+  /** Optional single-level folder name for organizing scenes in the left sidebar */
+  folder?: string;
+  /** Optional shortcut key(s) that switch between navGroup 1 and navGroup 2 (buttons on those keys still fire first) */
+  groupSwitchKeys?: Exclude<ShortcutKey, 'NONE'>[];
   defaultFocusId?: string;
   lastScannedAt?: number;
 }

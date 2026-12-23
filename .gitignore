@@ -13,3 +13,10 @@ android/local.properties
 *.aab
 *.keystore
 *.jks
+pc-windows/.venv/
+pc-windows/venv/
+pc-windows/dist/
+pc-windows/__pycache__/
+*.pyc
+*.pyo
+*.exe

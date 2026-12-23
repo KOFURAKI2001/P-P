@@ -2,10 +2,31 @@ import type {
   Box2D,
   ButtonCategory,
   Direction,
+  GameScene,
   GlyphStyle,
+  NavGroup,
+  ScrollAxis,
+  ScrollTrigger,
+  ScrollZone,
   ShortcutKey,
   VirtualButton,
 } from '../types';
+
+export function getButtonNavGroup(btn: Pick<VirtualButton, 'navGroup'>): NavGroup {
+  return btn.navGroup === 2 ? 2 : 1;
+}
+
+export function sceneHasTwoGroups(buttons: ReadonlyArray<VirtualButton>): boolean {
+  let has1 = false;
+  let has2 = false;
+  for (const b of buttons) {
+    if (b.shortcutOnly) continue;
+    if (getButtonNavGroup(b) === 2) has2 = true;
+    else has1 = true;
+    if (has1 && has2) return true;
+  }
+  return false;
+}
 
 export function getBoxCenter(box: Box2D): { x: number; y: number } {
   return {
@@ -53,16 +74,20 @@ export function findNextButton(
   buttons: VirtualButton[],
   currentId: string | null,
   direction: Direction,
-  wrapAround: boolean
+  wrapAround: boolean,
+  activeGroup?: NavGroup
 ): VirtualButton | null {
-  if (buttons.length === 0) return null;
-  const current = buttons.find((b) => b.id === currentId);
-  if (!current) return pickDefaultButton(buttons);
-  if (buttons.length === 1) return current;
+  const navigable = buttons.filter(
+    (b) => !b.shortcutOnly && (activeGroup === undefined || getButtonNavGroup(b) === activeGroup)
+  );
+  if (navigable.length === 0) return null;
+  const current = navigable.find((b) => b.id === currentId);
+  if (!current) return pickDefaultButton(buttons, undefined, activeGroup);
+  if (navigable.length === 1) return current;
 
   const overrideId = current.navOverrides?.[direction];
   if (overrideId) {
-    const overrideTarget = buttons.find((b) => b.id === overrideId);
+    const overrideTarget = navigable.find((b) => b.id === overrideId);
     if (overrideTarget) return overrideTarget;
   }
 
@@ -73,7 +98,7 @@ export function findNextButton(
   let best: VirtualButton | null = null;
   let bestScore = Infinity;
 
-  for (const cand of buttons) {
+  for (const cand of navigable) {
     if (cand.id === current.id) continue;
     const candCenter = getBoxCenter(cand.box);
 
@@ -121,7 +146,7 @@ export function findNextButton(
   if (wrapAround) {
     let wrapBest: VirtualButton | null = null;
     let wrapScore = Infinity;
-    for (const cand of buttons) {
+    for (const cand of navigable) {
       if (cand.id === current.id) continue;
       const candCenter = getBoxCenter(cand.box);
       const posPrimary = isHorizontal ? candCenter.x * sign : candCenter.y * sign;
@@ -144,29 +169,34 @@ export function findNextButton(
 export function computeNeighborMap(
   buttons: VirtualButton[],
   currentId: string | null,
-  wrapAround: boolean
+  wrapAround: boolean,
+  activeGroup?: NavGroup
 ): Record<Direction, VirtualButton | null> {
   return {
-    up: findNextButton(buttons, currentId, 'up', wrapAround),
-    down: findNextButton(buttons, currentId, 'down', wrapAround),
-    left: findNextButton(buttons, currentId, 'left', wrapAround),
-    right: findNextButton(buttons, currentId, 'right', wrapAround),
+    up: findNextButton(buttons, currentId, 'up', wrapAround, activeGroup),
+    down: findNextButton(buttons, currentId, 'down', wrapAround, activeGroup),
+    left: findNextButton(buttons, currentId, 'left', wrapAround, activeGroup),
+    right: findNextButton(buttons, currentId, 'right', wrapAround, activeGroup),
   };
 }
 
 export function pickDefaultButton(
   buttons: VirtualButton[],
-  preferredId?: string
+  preferredId?: string,
+  activeGroup?: NavGroup
 ): VirtualButton | null {
-  if (buttons.length === 0) return null;
+  const navigable = buttons.filter(
+    (b) => !b.shortcutOnly && (activeGroup === undefined || getButtonNavGroup(b) === activeGroup)
+  );
+  if (navigable.length === 0) return null;
   if (preferredId) {
-    const found = buttons.find((b) => b.id === preferredId);
+    const found = navigable.find((b) => b.id === preferredId);
     if (found) return found;
   }
-  // Prefer a prominent action button, otherwise top-left-most button
-  const primary = buttons.find((b) => b.category === 'action');
+  // Prefer a prominent action button, otherwise top-left-most navigable button
+  const primary = navigable.find((b) => b.category === 'action');
   if (primary) return primary;
-  return [...buttons].sort((a, b) => a.box.ymin + a.box.xmin - (b.box.ymin + b.box.xmin))[0];
+  return [...navigable].sort((a, b) => a.box.ymin + a.box.xmin - (b.box.ymin + b.box.xmin))[0];
 }
 
 export function findButtonAtPoint(
@@ -184,6 +214,99 @@ export function findButtonAtPoint(
     const areaB = (b.box.xmax - b.box.xmin) * (b.box.ymax - b.box.ymin);
     return areaA - areaB;
   })[0];
+}
+
+export type HitTargetKind = 'button' | 'roi' | 'scroll';
+
+export interface HitCandidate {
+  kind: HitTargetKind;
+  id: string;
+  label: string;
+  box: Box2D;
+  area: number;
+  roiMode?: 'include' | 'ignore';
+}
+
+const HIT_KIND_PRIORITY: Record<HitTargetKind, number> = {
+  button: 0,
+  roi: 1,
+  scroll: 2,
+};
+
+export function collectHitCandidates(
+  scene: GameScene,
+  x: number,
+  y: number,
+  opts: {
+    showButtons?: boolean;
+    showScrollZones?: boolean;
+    showMatchRegions?: boolean;
+  } = {}
+): HitCandidate[] {
+  const { showButtons = true, showScrollZones = true, showMatchRegions = true } = opts;
+  const found: HitCandidate[] = [];
+  if (showButtons) {
+    for (const b of scene.buttons) {
+      if (x >= b.box.xmin && x <= b.box.xmax && y >= b.box.ymin && y <= b.box.ymax) {
+        found.push({
+          kind: 'button',
+          id: b.id,
+          label: b.label,
+          box: b.box,
+          area: Math.max(1, (b.box.xmax - b.box.xmin) * (b.box.ymax - b.box.ymin)),
+        });
+      }
+    }
+  }
+  if (showMatchRegions && scene.matchRegions) {
+    for (const r of scene.matchRegions) {
+      if (x >= r.box.xmin && x <= r.box.xmax && y >= r.box.ymin && y <= r.box.ymax) {
+        const prefix = r.mode === 'include' ? '◎' : '⊘';
+        found.push({
+          kind: 'roi',
+          id: r.id,
+          label: `${prefix} ${r.label}`,
+          box: r.box,
+          area: Math.max(1, (r.box.xmax - r.box.xmin) * (r.box.ymax - r.box.ymin)),
+          roiMode: r.mode,
+        });
+      }
+    }
+  }
+  if (showScrollZones && scene.scrollZones) {
+    for (const z of scene.scrollZones) {
+      if (x >= z.box.xmin && x <= z.box.xmax && y >= z.box.ymin && y <= z.box.ymax) {
+        const arrow = z.axis === 'horizontal' ? '↔' : '↕';
+        found.push({
+          kind: 'scroll',
+          id: z.id,
+          label: `${arrow} ${z.label}`,
+          box: z.box,
+          area: Math.max(1, (z.box.xmax - z.box.xmin) * (z.box.ymax - z.box.ymin)),
+        });
+      }
+    }
+  }
+  found.sort((a, b) => a.area - b.area || HIT_KIND_PRIORITY[a.kind] - HIT_KIND_PRIORITY[b.kind]);
+  return found;
+}
+
+export function pickHitCandidate(
+  candidates: HitCandidate[],
+  currentKey: { kind: HitTargetKind; id: string } | null,
+  cycle: boolean
+): { candidate: HitCandidate | null; index: number; total: number } {
+  if (candidates.length === 0) {
+    return { candidate: null, index: 0, total: 0 };
+  }
+  if (cycle && currentKey) {
+    const idx = candidates.findIndex((c) => c.kind === currentKey.kind && c.id === currentKey.id);
+    if (idx >= 0) {
+      const next = (idx + 1) % candidates.length;
+      return { candidate: candidates[next], index: next + 1, total: candidates.length };
+    }
+  }
+  return { candidate: candidates[0], index: 1, total: candidates.length };
 }
 
 export function formatGlyph(
@@ -262,6 +385,97 @@ export const SHORTCUT_OPTIONS: ShortcutKey[] = [
   'START',
   'SELECT',
 ];
+
+const VALID_EXTRA_SHORTCUTS = new Set<Exclude<ShortcutKey, 'NONE'>>(
+  SHORTCUT_OPTIONS.filter((k): k is Exclude<ShortcutKey, 'NONE'> => k !== 'NONE')
+);
+
+/** Returns all unique non-NONE shortcut keys bound to a virtual button in order (primary first). */
+export function getButtonShortcuts(btn: Pick<VirtualButton, 'shortcut' | 'extraShortcuts'>): Exclude<ShortcutKey, 'NONE'>[] {
+  const out: Exclude<ShortcutKey, 'NONE'>[] = [];
+  if (btn.shortcut && btn.shortcut !== 'NONE' && VALID_EXTRA_SHORTCUTS.has(btn.shortcut)) {
+    out.push(btn.shortcut);
+  }
+  if (Array.isArray(btn.extraShortcuts)) {
+    for (const k of btn.extraShortcuts) {
+      if (VALID_EXTRA_SHORTCUTS.has(k) && !out.includes(k)) {
+        out.push(k);
+      }
+    }
+  }
+  return out;
+}
+
+export function buttonHasShortcut(
+  btn: Pick<VirtualButton, 'shortcut' | 'extraShortcuts'>,
+  code: ShortcutKey
+): boolean {
+  if (code === 'NONE') return false;
+  return getButtonShortcuts(btn).includes(code);
+}
+
+/** Returns a button copy with normalized primary `shortcut` and optional `extraShortcuts`. */
+export function applyButtonShortcuts(
+  btn: VirtualButton,
+  keys: ReadonlyArray<ShortcutKey>
+): VirtualButton {
+  const clean: Exclude<ShortcutKey, 'NONE'>[] = [];
+  for (const k of keys) {
+    if (k !== 'NONE' && VALID_EXTRA_SHORTCUTS.has(k) && !clean.includes(k)) {
+      clean.push(k);
+    }
+  }
+  const shortcut: ShortcutKey = clean[0] ?? 'NONE';
+  const extras = clean.slice(1);
+  if (extras.length > 0) {
+    return { ...btn, shortcut, extraShortcuts: extras };
+  }
+  const { extraShortcuts: _removed, ...rest } = btn;
+  return { ...rest, shortcut };
+}
+
+export const SCROLL_TRIGGER_LABELS: Record<ScrollTrigger, string> = {
+  right_stick: 'อนาล็อกขวา',
+  triggers: 'LT / RT',
+  bumpers: 'LB / RB',
+  edge: 'สุดขอบรายการ',
+};
+
+export const ALL_SCROLL_TRIGGERS: ScrollTrigger[] = [
+  'right_stick',
+  'triggers',
+  'bumpers',
+  'edge',
+];
+
+export function pickScrollZone(
+  scrollZones: ScrollZone[] | undefined,
+  focusedBtn: VirtualButton | null,
+  trigger: ScrollTrigger,
+  axisHint?: ScrollAxis
+): ScrollZone | null {
+  if (!scrollZones || scrollZones.length === 0) return null;
+  let candidates = scrollZones.filter((z) => z.triggers.includes(trigger));
+  if (candidates.length === 0) return null;
+  if (axisHint) {
+    const matchingAxis = candidates.filter((z) => z.axis === axisHint);
+    if (matchingAxis.length > 0) candidates = matchingAxis;
+  }
+  if (focusedBtn) {
+    const fc = getBoxCenter(focusedBtn.box);
+    const containing = candidates.filter(
+      (z) => fc.x >= z.box.xmin && fc.x <= z.box.xmax && fc.y >= z.box.ymin && fc.y <= z.box.ymax
+    );
+    if (containing.length > 0) {
+      return [...containing].sort((a, b) => {
+        const areaA = (a.box.xmax - a.box.xmin) * (a.box.ymax - a.box.ymin);
+        const areaB = (b.box.xmax - b.box.xmin) * (b.box.ymax - b.box.ymin);
+        return areaA - areaB;
+      })[0];
+    }
+  }
+  return candidates[0];
+}
 
 export function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;

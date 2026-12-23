@@ -274,7 +274,7 @@ async function callGeminiScan(
   throw lastError;
 }
 
-const MAX_EMBEDDED_PROFILE_BYTES = 2_000_000;
+const MAX_EMBEDDED_PROFILE_BYTES = 8_000_000;
 const ANDROID_SKIP_NAMES = new Set([
   'build',
   '.gradle',
@@ -282,7 +282,18 @@ const ANDROID_SKIP_NAMES = new Set([
   'local.properties',
   '.DS_Store',
 ]);
+const PC_SKIP_NAMES = new Set([
+  'build',
+  'dist',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.DS_Store',
+]);
 const DEFAULT_PROFILE_ARCHIVE_PATH = 'android/app/src/main/assets/default_profile.json';
+const PC_DEFAULT_PROFILE_ARCHIVE_PATH = 'pc-windows/assets/default_profile.json';
 
 interface ZipEntry {
   name: string;
@@ -391,28 +402,39 @@ function buildZipArchive(entries: ZipEntry[]): Buffer {
   return Buffer.concat([...localParts, ...centralParts, eocd]);
 }
 
-function collectAndroidProjectEntries(embeddedProfileJson?: string): ZipEntry[] {
-  const androidRoot = path.resolve(__dirname, 'android');
-  if (!fs.existsSync(androidRoot)) return [];
+function collectConfinedProjectEntries(options: {
+  dirName: string;
+  skipNames: Set<string>;
+  skipSuffixes?: string[];
+  workflowFileName: string;
+  defaultProfileArchivePath: string;
+  embeddedProfileJson?: string;
+}): ZipEntry[] {
+  const rootDir = path.resolve(__dirname, options.dirName);
+  if (!fs.existsSync(rootDir)) return [];
 
-  const rootStat = fs.lstatSync(androidRoot);
+  const rootStat = fs.lstatSync(rootDir);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
 
   const entries: ZipEntry[] = [];
   const walk = (dir: string) => {
     const items = fs.readdirSync(dir).sort();
     for (const item of items) {
-      if (ANDROID_SKIP_NAMES.has(item)) continue;
+      if (options.skipNames.has(item)) continue;
+      if (options.skipSuffixes?.some((sfx) => item.endsWith(sfx))) continue;
       const fullPath = path.resolve(dir, item);
-      if (!fullPath.startsWith(androidRoot + path.sep)) continue;
+      if (!fullPath.startsWith(rootDir + path.sep)) continue;
       const stat = fs.lstatSync(fullPath);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) {
         walk(fullPath);
       } else if (stat.isFile()) {
-        const rel = path.relative(androidRoot, fullPath).split(path.sep).join('/');
-        const archivePath = `android/${rel}`;
-        if (embeddedProfileJson !== undefined && archivePath === DEFAULT_PROFILE_ARCHIVE_PATH) {
+        const rel = path.relative(rootDir, fullPath).split(path.sep).join('/');
+        const archivePath = `${options.dirName}/${rel}`;
+        if (
+          options.embeddedProfileJson !== undefined &&
+          archivePath === options.defaultProfileArchivePath
+        ) {
           continue;
         }
         entries.push({ name: archivePath, data: fs.readFileSync(fullPath) });
@@ -420,27 +442,61 @@ function collectAndroidProjectEntries(embeddedProfileJson?: string): ZipEntry[] 
     }
   };
 
-  walk(androidRoot);
+  walk(rootDir);
 
-  if (embeddedProfileJson !== undefined) {
+  if (options.embeddedProfileJson !== undefined) {
     entries.push({
-      name: DEFAULT_PROFILE_ARCHIVE_PATH,
-      data: Buffer.from(embeddedProfileJson, 'utf8'),
+      name: options.defaultProfileArchivePath,
+      data: Buffer.from(options.embeddedProfileJson, 'utf8'),
     });
   }
 
-  const workflowPath = path.resolve(__dirname, '.github', 'workflows', 'build-android-apk.yml');
-  if (fs.existsSync(workflowPath)) {
+  const workflowsRoot = path.resolve(__dirname, '.github', 'workflows');
+  const workflowPath = path.resolve(workflowsRoot, options.workflowFileName);
+  if (workflowPath.startsWith(workflowsRoot + path.sep) && fs.existsSync(workflowPath)) {
     const wfStat = fs.lstatSync(workflowPath);
     if (!wfStat.isSymbolicLink() && wfStat.isFile()) {
       entries.push({
-        name: '.github/workflows/build-android-apk.yml',
+        name: `.github/workflows/${options.workflowFileName}`,
         data: fs.readFileSync(workflowPath),
       });
     }
   }
 
   return entries;
+}
+
+function parseEmbeddedProfile(
+  req: Request
+): { ok: true; json?: string } | { ok: false; status: number; error: string } {
+  if (req.method !== 'POST') return { ok: true };
+  const body = req.body as { profileJson?: unknown } | null;
+  if (!body || typeof body !== 'object' || body.profileJson === undefined || body.profileJson === null) {
+    return { ok: true };
+  }
+  if (typeof body.profileJson !== 'string') {
+    return { ok: false, status: 400, error: 'รูปแบบข้อมูลโปรไฟล์ไม่ถูกต้อง' };
+  }
+  if (Buffer.byteLength(body.profileJson, 'utf8') > MAX_EMBEDDED_PROFILE_BYTES) {
+    return { ok: false, status: 413, error: 'ขนาดโปรไฟล์ใหญ่เกิน 2 MB' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.profileJson);
+  } catch {
+    return { ok: false, status: 400, error: 'ไม่สามารถอ่านข้อมูลโปรไฟล์ JSON ได้' };
+  }
+  const record = parsed as { schema?: unknown; scenes?: unknown } | null;
+  if (
+    !record ||
+    typeof record !== 'object' ||
+    record.schema !== 'padgrid-profile/1' ||
+    !Array.isArray(record.scenes) ||
+    record.scenes.length > 512
+  ) {
+    return { ok: false, status: 400, error: 'โปรไฟล์ต้องอยู่ในรูปแบบ padgrid-profile/1' };
+  }
+  return { ok: true, json: JSON.stringify(record, null, 2) };
 }
 
 async function startServer() {
@@ -452,43 +508,19 @@ async function startServer() {
   });
 
   const handleAndroidZipDownload = (req: Request, res: Response) => {
-    let embeddedProfileJson: string | undefined;
-
-    if (req.method === 'POST') {
-      const body = req.body as { profileJson?: unknown } | null;
-      if (body && typeof body === 'object' && body.profileJson !== undefined && body.profileJson !== null) {
-        if (typeof body.profileJson !== 'string') {
-          res.status(400).json({ error: 'รูปแบบข้อมูลโปรไฟล์ไม่ถูกต้อง' });
-          return;
-        }
-        if (Buffer.byteLength(body.profileJson, 'utf8') > MAX_EMBEDDED_PROFILE_BYTES) {
-          res.status(413).json({ error: 'ขนาดโปรไฟล์ใหญ่เกิน 2 MB' });
-          return;
-        }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(body.profileJson);
-        } catch {
-          res.status(400).json({ error: 'ไม่สามารถอ่านข้อมูลโปรไฟล์ JSON ได้' });
-          return;
-        }
-        const record = parsed as { schema?: unknown; scenes?: unknown } | null;
-        if (
-          !record ||
-          typeof record !== 'object' ||
-          record.schema !== 'padgrid-profile/1' ||
-          !Array.isArray(record.scenes) ||
-          record.scenes.length > 64
-        ) {
-          res.status(400).json({ error: 'โปรไฟล์ต้องอยู่ในรูปแบบ padgrid-profile/1' });
-          return;
-        }
-        embeddedProfileJson = JSON.stringify(record, null, 2);
-      }
+    const parsed = parseEmbeddedProfile(req);
+    if (!parsed.ok) {
+      res.status(parsed.status).json({ error: parsed.error });
+      return;
     }
-
     try {
-      const entries = collectAndroidProjectEntries(embeddedProfileJson);
+      const entries = collectConfinedProjectEntries({
+        dirName: 'android',
+        skipNames: ANDROID_SKIP_NAMES,
+        workflowFileName: 'build-android-apk.yml',
+        defaultProfileArchivePath: DEFAULT_PROFILE_ARCHIVE_PATH,
+        embeddedProfileJson: parsed.json,
+      });
       if (entries.length === 0) {
         res.status(404).json({ error: 'ไม่พบไฟล์โปรเจกต์ Android ในเซิร์ฟเวอร์' });
         return;
@@ -504,8 +536,40 @@ async function startServer() {
     }
   };
 
+  const handlePcZipDownload = (req: Request, res: Response) => {
+    const parsed = parseEmbeddedProfile(req);
+    if (!parsed.ok) {
+      res.status(parsed.status).json({ error: parsed.error });
+      return;
+    }
+    try {
+      const entries = collectConfinedProjectEntries({
+        dirName: 'pc-windows',
+        skipNames: PC_SKIP_NAMES,
+        skipSuffixes: ['.pyc', '.pyo', '.exe'],
+        workflowFileName: 'build-windows-exe.yml',
+        defaultProfileArchivePath: PC_DEFAULT_PROFILE_ARCHIVE_PATH,
+        embeddedProfileJson: parsed.json,
+      });
+      if (entries.length === 0) {
+        res.status(404).json({ error: 'ไม่พบไฟล์โปรเจกต์ Windows PC ในเซิร์ฟเวอร์' });
+        return;
+      }
+      const archive = buildZipArchive(entries);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="padgrid-windows-pc.zip"');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(archive);
+    } catch (err: unknown) {
+      console.error('[pc-project.zip] Failed to build archive:', err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: 'ไม่สามารถสร้างไฟล์ ZIP โปรเจกต์ Windows PC ได้' });
+    }
+  };
+
   app.get('/api/android-project.zip', handleAndroidZipDownload);
   app.post('/api/android-project.zip', handleAndroidZipDownload);
+  app.get('/api/pc-project.zip', handlePcZipDownload);
+  app.post('/api/pc-project.zip', handlePcZipDownload);
 
   app.post('/api/scan-screen', async (req: Request, res: Response) => {
     if (!process.env.GEMINI_API_KEY) {

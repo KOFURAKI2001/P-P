@@ -1,0 +1,91 @@
+{
+  "schema": "padgrid-profile/1",
+  "name": "ตัวอย่าง: หน้าเมนูพื้นฐาน",
+  "orientation": "landscape",
+  "targetWidth": 2400,
+  "targetHeight": 1080,
+  "scenes": [
+    {
+      "id": "starter_lobby",
+      "name": "หน้าหลัก (ตัวอย่าง)",
+      "orientation": "landscape",
+      "defaultFocusId": "btn_play",
+      "buttons": [
+        {
+          "id": "btn_play",
+          "label": "เริ่มเกม",
+          "category": "action",
+          "shortcut": "NONE",
+          "gesture": "tap",
+          "box": { "ymin": 760, "xmin": 740, "ymax": 900, "xmax": 950 }
+        },
+        {
+          "id": "btn_bag",
+          "label": "คลังไอเทม",
+          "category": "menu",
+          "shortcut": "X",
+          "gesture": "tap",
+          "box": { "ymin": 780, "xmin": 500, "ymax": 890, "xmax": 700 }
+        },
+        {
+          "id": "btn_quest",
+          "label": "ภารกิจ",
+          "category": "menu",
+          "shortcut": "Y",
+          "gesture": "tap",
+          "box": { "ymin": 780, "xmin": 260, "ymax": 890, "xmax": 460 }
+        },
+        {
+          "id": "btn_settings",
+          "label": "ตั้งค่า",
+          "category": "menu",
+          "shortcut": "START",
+          "gesture": "tap",
+          "targetSceneId": "starter_settings",
+          "box": { "ymin": 60, "xmin": 880, "ymax": 150, "xmax": 960 }
+        }
+      ]
+    },
+    {
+      "id": "starter_settings",
+      "name": "ตั้งค่า (ตัวอย่าง)",
+      "orientation": "landscape",
+      "defaultFocusId": "btn_close",
+      "buttons": [
+        {
+          "id": "btn_opt_1",
+          "label": "เสียงเอฟเฟกต์",
+          "category": "toggle",
+          "shortcut": "NONE",
+          "gesture": "tap",
+          "box": { "ymin": 280, "xmin": 260, "ymax": 390, "xmax": 740 }
+        },
+        {
+          "id": "btn_opt_2",
+          "label": "เพลงประกอบ",
+          "category": "toggle",
+          "shortcut": "NONE",
+          "gesture": "tap",
+          "box": { "ymin": 430, "xmin": 260, "ymax": 540, "xmax": 740 }
+        },
+        {
+          "id": "btn_opt_3",
+          "label": "เฟรมเรตสูง",
+          "category": "toggle",
+          "shortcut": "NONE",
+          "gesture": "tap",
+          "box": { "ymin": 580, "xmin": 260, "ymax": 690, "xmax": 740 }
+        },
+        {
+          "id": "btn_close",
+          "label": "ปิด / กลับ",
+          "category": "back",
+          "shortcut": "B",
+          "gesture": "tap",
+          "targetSceneId": "starter_lobby",
+          "box": { "ymin": 120, "xmin": 740, "ymax": 210, "xmax": 830 }
+        }
+      ]
+    }
+  ]
+}

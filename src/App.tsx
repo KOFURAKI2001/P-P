@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpDown,
   Camera,
   Eye,
   EyeOff,
@@ -29,10 +30,16 @@ import type {
   GameProfile,
   GameScene,
   LiveSourceState,
+  MatchRegion,
+  MatchRegionMode,
+  NavGroup,
   Orientation,
   PadInputCode,
+  RegionPatch,
   SceneFingerprint,
   SceneMatchCandidate,
+  ScrollTrail,
+  ScrollZone,
   ShortcutKey,
   StageMode,
   TapRipple,
@@ -54,13 +61,21 @@ import {
   saveSettings,
 } from './utils/storage';
 import {
+  applyButtonShortcuts,
+  buttonHasShortcut,
   computeNeighborMap,
   findButtonAtPoint,
   findNextButton,
   getBoxCenter,
+  getButtonNavGroup,
+  getButtonShortcuts,
   makeId,
   pickDefaultButton,
+  pickScrollZone,
+  sceneHasTwoGroups,
   toPixelCoords,
+  type HitCandidate,
+  type HitTargetKind,
 } from './utils/spatialNav';
 import {
   playBackSound,
@@ -80,7 +95,11 @@ import {
   extractFingerprintFromCanvas,
   extractFingerprintFromImageUrl,
   extractFingerprintFromVideo,
+  extractPatchFromCanvas,
+  extractPatchFromImage,
+  extractPatchFromVideo,
   findBestSceneMatch,
+  loadImageElement,
 } from './utils/sceneMatch';
 import { useGamepad } from './hooks/useGamepad';
 import { PhoneStage } from './components/PhoneStage';
@@ -89,6 +108,13 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { ProfilesView } from './components/ProfilesView';
 import { ControllerSettingsView } from './components/ControllerSettingsView';
 import { ExportBridgeView } from './components/ExportBridgeView';
+import { TransitionGraphModal } from './components/TransitionGraphModal';
+import { SceneFolderList } from './components/SceneFolderList';
+import {
+  TRANSITION_FALLBACK_MISS_LIMIT,
+  getLinkedCandidateScenes,
+  normalizeNextSceneIds,
+} from './utils/sceneTransitions';
 
 export default function App() {
   const [profiles, setProfiles] = useState<GameProfile[]>(() => loadProfiles());
@@ -121,6 +147,13 @@ export default function App() {
     return first ? pickDefaultButton(first.buttons, first.defaultFocusId)?.id ?? null : null;
   });
 
+  const [activeNavGroup, setActiveNavGroup] = useState<NavGroup>(() => {
+    const first = activeProfile?.scenes[0];
+    const picked = first ? pickDefaultButton(first.buttons, first.defaultFocusId) : null;
+    return picked ? getButtonNavGroup(picked) : 1;
+  });
+  const lastFocusByGroupRef = useRef<Record<string, Partial<Record<NavGroup, string>>>>({});
+
   const [cursor, setCursor] = useState<{ x: number; y: number }>({ x: 500, y: 500 });
   const [ripples, setRipples] = useState<TapRipple[]>([]);
   const [confirmPulse, setConfirmPulse] = useState(0);
@@ -129,9 +162,22 @@ export default function App() {
   const [isScanning, setIsScanning] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<'none' | 'scenes' | 'inspector'>('none');
+  const [editTool, setEditTool] = useState<'button' | 'scroll' | 'roi_include' | 'roi_ignore'>('button');
+  const [showScrollZones, setShowScrollZones] = useState(true);
+  const [showMatchRegions, setShowMatchRegions] = useState(true);
+  const [selectedScrollZoneId, setSelectedScrollZoneId] = useState<string | null>(null);
+  const [selectedMatchRegionId, setSelectedMatchRegionId] = useState<string | null>(null);
+  const [activeEditKind, setActiveEditKind] = useState<HitTargetKind | null>('button');
+  const [inspectorTabReq, setInspectorTabReq] = useState<{
+    tab: 'props' | 'scroll' | 'match';
+    nonce: number;
+  } | null>(null);
+  const [showTransitionModal, setShowTransitionModal] = useState(false);
+  const [scrollTrail, setScrollTrail] = useState<ScrollTrail | null>(null);
 
   const [liveSource, setLiveSource] = useState<LiveSourceState>({ kind: 'none', stream: null });
   const [matchStatus, setMatchStatus] = useState<SceneMatchCandidate | null>(null);
+  const [runnerUpMatch, setRunnerUpMatch] = useState<SceneMatchCandidate | null>(null);
   const [unmatchedUpload, setUnmatchedUpload] = useState<{
     dataUrl: string;
     name: string;
@@ -144,6 +190,7 @@ export default function App() {
   const matchInputRef = useRef<HTMLInputElement | null>(null);
   const fpCacheRef = useRef<Map<string, SceneFingerprint>>(new Map());
   const fpKeyRef = useRef<Map<string, string>>(new Map());
+  const imgElCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
 
   const [kbdActive, setKbdActive] = useState<Set<PadInputCode>>(new Set());
   const [padActive, setPadActive] = useState<Set<PadInputCode>>(new Set());
@@ -156,6 +203,7 @@ export default function App() {
 
   const toastTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
+  const scrollTrailTimerRef = useRef<number | null>(null);
   const rippleSeqRef = useRef(1);
 
   const showToast = useCallback(
@@ -165,6 +213,30 @@ export default function App() {
       toastTimerRef.current = window.setTimeout(() => setToast(null), 2000);
     },
     []
+  );
+
+  const requestInspectorTab = useCallback((tab: 'props' | 'scroll' | 'match') => {
+    setInspectorTabReq((prev) => ({ tab, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
+
+  const handleSelectOverlapHit = useCallback(
+    (cand: HitCandidate, index: number, total: number) => {
+      setActiveEditKind(cand.kind);
+      if (cand.kind === 'button') {
+        setFocusedId(cand.id);
+        requestInspectorTab('props');
+      } else if (cand.kind === 'roi') {
+        setSelectedMatchRegionId(cand.id);
+        requestInspectorTab('match');
+      } else if (cand.kind === 'scroll') {
+        setSelectedScrollZoneId(cand.id);
+        requestInspectorTab('scroll');
+      }
+      if (total > 1) {
+        showToast(`เลือกกรอบ ${index}/${total} · ${cand.label}`, undefined, 'neutral');
+      }
+    },
+    [requestInspectorTab, showToast]
   );
 
   // Persist profiles & settings
@@ -232,8 +304,10 @@ export default function App() {
     (sceneId: string) => {
       const target = activeProfile.scenes.find((s) => s.id === sceneId);
       if (!target) return;
+      const defaultBtn = pickDefaultButton(target.buttons, target.defaultFocusId);
       setActiveSceneId(target.id);
-      setFocusedId(pickDefaultButton(target.buttons, target.defaultFocusId)?.id ?? null);
+      setActiveNavGroup(defaultBtn ? getButtonNavGroup(defaultBtn) : 1);
+      setFocusedId(defaultBtn?.id ?? null);
       setConfirmClear(false);
       setScanError('');
       setMobilePanel('none');
@@ -246,16 +320,179 @@ export default function App() {
     [activeScene, focusedId]
   );
 
+  const selectedScrollZone = useMemo(
+    () => activeScene?.scrollZones?.find((z) => z.id === selectedScrollZoneId) ?? null,
+    [activeScene?.scrollZones, selectedScrollZoneId]
+  );
+
+  useEffect(() => {
+    const zones = activeScene?.scrollZones ?? [];
+    if (zones.length === 0) {
+      setSelectedScrollZoneId(null);
+      return;
+    }
+    if (!selectedScrollZoneId || !zones.some((z) => z.id === selectedScrollZoneId)) {
+      setSelectedScrollZoneId(zones[0].id);
+    }
+  }, [activeScene?.id, activeScene?.scrollZones, selectedScrollZoneId]);
+
+  const selectedMatchRegion = useMemo(
+    () => activeScene?.matchRegions?.find((r) => r.id === selectedMatchRegionId) ?? null,
+    [activeScene?.matchRegions, selectedMatchRegionId]
+  );
+
+  useEffect(() => {
+    const regions = activeScene?.matchRegions ?? [];
+    if (regions.length === 0) {
+      setSelectedMatchRegionId(null);
+      return;
+    }
+    if (!selectedMatchRegionId || !regions.some((r) => r.id === selectedMatchRegionId)) {
+      setSelectedMatchRegionId(regions[0].id);
+    }
+  }, [activeScene?.id, activeScene?.matchRegions, selectedMatchRegionId]);
+
+  // Preload active scene image into cache for synchronous 16x10 patch extraction during ROI drag/resize
+  useEffect(() => {
+    const url = activeScene?.imageUrl;
+    if (!url || imgElCacheRef.current.has(url)) return;
+    let cancelled = false;
+    void loadImageElement(url).then((img) => {
+      if (!cancelled && img) {
+        imgElCacheRef.current.set(url, img);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeScene?.imageUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTrailTimerRef.current !== null) window.clearTimeout(scrollTrailTimerRef.current);
+    };
+  }, []);
+
+  const triggerScrollZonePreview = useCallback(
+    (zone: ScrollZone, positiveInputDir: boolean) => {
+      const effectivePos = zone.invert ? !positiveInputDir : positiveInputDir;
+      const isHoriz = zone.axis === 'horizontal';
+      const distFrac = Math.max(0.2, Math.min(0.9, zone.distancePct / 100));
+      const cx = (zone.box.xmin + zone.box.xmax) / 2;
+      const cy = (zone.box.ymin + zone.box.ymax) / 2;
+      const span = isHoriz
+        ? Math.max(60, zone.box.xmax - zone.box.xmin)
+        : Math.max(60, zone.box.ymax - zone.box.ymin);
+      const half = Math.max(24, (span * distFrac) / 2);
+      const sx = isHoriz
+        ? effectivePos
+          ? Math.max(10, cx - half)
+          : Math.min(990, cx + half)
+        : cx;
+      const ex = isHoriz
+        ? effectivePos
+          ? Math.min(990, cx + half)
+          : Math.max(10, cx - half)
+        : cx;
+      const sy = isHoriz
+        ? cy
+        : effectivePos
+          ? Math.max(10, cy - half)
+          : Math.min(990, cy + half);
+      const ey = isHoriz
+        ? cy
+        : effectivePos
+          ? Math.min(990, cy + half)
+          : Math.max(10, cy - half);
+
+      if (scrollTrailTimerRef.current !== null) window.clearTimeout(scrollTrailTimerRef.current);
+      const id = rippleSeqRef.current++;
+      setScrollTrail({ id, sx, sy, ex, ey });
+      scrollTrailTimerRef.current = window.setTimeout(() => {
+        setScrollTrail((prev) => (prev?.id === id ? null : prev));
+      }, 320);
+
+      const dirLabel = isHoriz
+        ? positiveInputDir
+          ? 'ซ้าย'
+          : 'ขวา'
+        : positiveInputDir
+          ? 'ขึ้น'
+          : 'ลง';
+      showToast(`เลื่อน${dirLabel}: ${zone.label}`, `${Math.round(zone.distancePct)}% · ${zone.durationMs} ms`);
+    },
+    [showToast]
+  );
+
   const neighbors = useMemo(
-    () => computeNeighborMap(activeScene?.buttons ?? [], focusedId, settings.wrapAround),
-    [activeScene?.buttons, focusedId, settings.wrapAround]
+    () =>
+      focusedButton?.shortcutOnly
+        ? { up: null, down: null, left: null, right: null }
+        : computeNeighborMap(
+            activeScene?.buttons ?? [],
+            focusedId,
+            settings.wrapAround,
+            activeNavGroup
+          ),
+    [activeScene?.buttons, activeNavGroup, focusedButton?.shortcutOnly, focusedId, settings.wrapAround]
+  );
+
+  // Remember last focused navigable button per (scene, navGroup)
+  useEffect(() => {
+    if (!activeScene || !focusedButton || focusedButton.shortcutOnly) return;
+    const grp = getButtonNavGroup(focusedButton);
+    const prev = lastFocusByGroupRef.current[activeScene.id] ?? {};
+    prev[grp] = focusedButton.id;
+    lastFocusByGroupRef.current[activeScene.id] = prev;
+  }, [activeScene, focusedButton]);
+
+  const switchNavGroup = useCallback(
+    (targetGroup?: NavGroup, notify = true) => {
+      if (!activeScene) return false;
+      const nextGroup: NavGroup = targetGroup ?? (activeNavGroup === 1 ? 2 : 1);
+      if (nextGroup === activeNavGroup) return false;
+      const targetButtons = activeScene.buttons.filter(
+        (b) => !b.shortcutOnly && getButtonNavGroup(b) === nextGroup
+      );
+      if (targetButtons.length === 0) {
+        if (notify) {
+          showToast(`ยังไม่มีปุ่มในวงที่ ${nextGroup}`, undefined, 'neutral');
+        }
+        return false;
+      }
+      if (focusedButton && !focusedButton.shortcutOnly) {
+        const curGrp = getButtonNavGroup(focusedButton);
+        const rec = lastFocusByGroupRef.current[activeScene.id] ?? {};
+        rec[curGrp] = focusedButton.id;
+        lastFocusByGroupRef.current[activeScene.id] = rec;
+      }
+      const remembered = lastFocusByGroupRef.current[activeScene.id]?.[nextGroup];
+      const nextBtn = pickDefaultButton(
+        activeScene.buttons,
+        remembered ?? activeScene.defaultFocusId,
+        nextGroup
+      );
+      setActiveNavGroup(nextGroup);
+      setFocusedId(nextBtn?.id ?? null);
+      if (mode === 'cursor') setMode('play');
+      playMoveSound(settings.soundEnabled);
+      if (notify) {
+        showToast(
+          `สลับเป็นวง ${nextGroup}`,
+          nextBtn ? nextBtn.label : undefined,
+          'success'
+        );
+      }
+      return true;
+    },
+    [activeScene, activeNavGroup, focusedButton, mode, settings.soundEnabled, showToast]
   );
 
   const spawnRipple = useCallback(
     (x: number, y: number, label: string, gesture: VirtualButton['gesture'] = 'tap') => {
       const { px, py } = toPixelCoords(x, y, activeProfile.targetWidth, activeProfile.targetHeight);
       const id = rippleSeqRef.current++;
-      setRipples((prev) => [...prev.slice(-4), { id, x, y, pixelX: px, pixelY: py, label, gesture }]);
+      setRipples((prev) => [...prev.slice(-11), { id, x, y, pixelX: px, pixelY: py, label, gesture }]);
       window.setTimeout(() => {
         setRipples((prev) => prev.filter((r) => r.id !== id));
       }, 520);
@@ -326,16 +563,92 @@ export default function App() {
 
   const activateButton = useCallback(
     (btn: VirtualButton) => {
-      setFocusedId(btn.id);
-      triggerConfirmPulse();
+      if (!btn.shortcutOnly) {
+        setFocusedId(btn.id);
+        triggerConfirmPulse();
+      }
       const c = getBoxCenter(btn.box);
       executeTapAt(c.x, c.y, btn.label, {
         gesture: btn.gesture,
         targetSceneId: btn.targetSceneId,
-        isBack: btn.category === 'back' || btn.shortcut === 'B',
+        isBack: btn.category === 'back' || buttonHasShortcut(btn, 'B'),
       });
     },
     [executeTapAt, triggerConfirmPulse]
+  );
+
+  const activateButtons = useCallback(
+    (btns: VirtualButton[], triggerCode?: ShortcutKey): boolean => {
+      if (!activeScene || btns.length === 0) return false;
+      if (btns.length === 1) {
+        activateButton(btns[0]);
+        return Boolean(
+          btns[0].targetSceneId &&
+            activeProfile.scenes.some((s) => s.id === btns[0].targetSceneId)
+        );
+      }
+
+      const focusTarget = btns.find((b) => !b.shortcutOnly && b.id === focusedId);
+      if (focusTarget) triggerConfirmPulse();
+
+      let nextDemoState = demoState;
+      let demoChanged = false;
+      let switchSceneId: string | undefined;
+      let anyBack = false;
+
+      for (const btn of btns) {
+        const c = getBoxCenter(btn.box);
+        spawnRipple(c.x, c.y, btn.label, btn.gesture);
+        if (btn.category === 'back' || buttonHasShortcut(btn, 'B')) anyBack = true;
+
+        if (activeScene.demoKind && !activeScene.imageUrl && liveSource.kind === 'none') {
+          const result = dispatchDemoTap(activeScene.demoKind, c.x, c.y, nextDemoState);
+          if (result) {
+            nextDemoState = result.nextState;
+            demoChanged = true;
+            if (!switchSceneId && result.switchSceneId && activeProfile.scenes.some((s) => s.id === result.switchSceneId)) {
+              switchSceneId = result.switchSceneId;
+            }
+          }
+        }
+        if (!switchSceneId && btn.targetSceneId && activeProfile.scenes.some((s) => s.id === btn.targetSceneId)) {
+          switchSceneId = btn.targetSceneId;
+        }
+      }
+
+      if (demoChanged) setDemoState(nextDemoState);
+      if (anyBack) {
+        playBackSound(settings.soundEnabled);
+        triggerGamepadHaptic(settings.hapticsEnabled, 35, 0.25, 0.1);
+      } else {
+        playConfirmSound(settings.soundEnabled);
+        triggerGamepadHaptic(settings.hapticsEnabled, 60, 0.5, 0.22);
+      }
+
+      const labels = btns.map((b) => b.label).join(' · ');
+      const prefix = triggerCode && triggerCode !== 'NONE' ? `[${triggerCode}] ` : '';
+      showToast(`${prefix}แตะพร้อมกัน ${btns.length} จุด`, labels, 'success');
+
+      if (switchSceneId) {
+        window.setTimeout(() => switchToScene(switchSceneId!), 130);
+        return true;
+      }
+      return false;
+    },
+    [
+      activeScene,
+      activeProfile.scenes,
+      demoState,
+      focusedId,
+      liveSource.kind,
+      settings.soundEnabled,
+      settings.hapticsEnabled,
+      activateButton,
+      spawnRipple,
+      triggerConfirmPulse,
+      showToast,
+      switchToScene,
+    ]
   );
 
   const activatePoint = useCallback(
@@ -362,14 +675,28 @@ export default function App() {
         }));
         return;
       }
-      const next = findNextButton(activeScene.buttons, focusedId, dir, settings.wrapAround);
+      const next = findNextButton(
+        activeScene.buttons,
+        focusedId,
+        dir,
+        settings.wrapAround,
+        activeNavGroup
+      );
       if (next && next.id !== focusedId) {
         setFocusedId(next.id);
         playMoveSound(settings.soundEnabled);
         triggerGamepadHaptic(settings.hapticsEnabled, 18, 0.12, 0);
       }
     },
-    [activeScene, mode, focusedId, settings.wrapAround, settings.soundEnabled, settings.hapticsEnabled]
+    [
+      activeScene,
+      activeNavGroup,
+      mode,
+      focusedId,
+      settings.wrapAround,
+      settings.soundEnabled,
+      settings.hapticsEnabled,
+    ]
   );
 
   const handleCursorDelta = useCallback(
@@ -389,19 +716,6 @@ export default function App() {
   const handlePadButton = useCallback(
     (code: Exclude<PadInputCode, 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'>) => {
       if (!activeScene) return;
-      if (code === 'SELECT') {
-        const bound = activeScene.buttons.find((b) => b.shortcut === 'SELECT');
-        if (bound) {
-          activateButton(bound);
-          return;
-        }
-        setMode((prev) => {
-          const next = prev === 'cursor' ? 'play' : 'cursor';
-          showToast(next === 'cursor' ? 'สลับเป็นโหมดเคอร์เซอร์อิสระ' : 'สลับเป็นโหมดเลื่อนตามปุ่ม');
-          return next;
-        });
-        return;
-      }
 
       if (code === 'A') {
         if (mode === 'cursor') {
@@ -411,22 +725,42 @@ export default function App() {
         if (focusedButton) {
           activateButton(focusedButton);
         } else if (activeScene.buttons.length > 0) {
-          const first = pickDefaultButton(activeScene.buttons, activeScene.defaultFocusId);
+          const first = pickDefaultButton(
+            activeScene.buttons,
+            activeScene.defaultFocusId,
+            activeNavGroup
+          );
           if (first) setFocusedId(first.id);
         }
         return;
       }
 
-      // Direct shortcut dispatch (B, X, Y, LB, RB, LT, RT, START)
-      const shortcutBtn = activeScene.buttons.find((b) => b.shortcut === code);
-      if (shortcutBtn) {
-        activateButton(shortcutBtn);
+      const matchedBtns = activeScene.buttons.filter((b) => buttonHasShortcut(b, code));
+      const isSwitchKey = Boolean(activeScene.groupSwitchKeys?.includes(code));
+
+      if (matchedBtns.length > 0 || isSwitchKey) {
+        let switchedScene = false;
+        if (matchedBtns.length > 0) {
+          switchedScene = activateButtons(matchedBtns, code);
+        }
+        if (isSwitchKey && !switchedScene) {
+          switchNavGroup(undefined, true);
+        }
+        return;
+      }
+
+      if (code === 'SELECT') {
+        setMode((prev) => {
+          const next = prev === 'cursor' ? 'play' : 'cursor';
+          showToast(next === 'cursor' ? 'สลับเป็นโหมดเคอร์เซอร์อิสระ' : 'สลับเป็นโหมดเลื่อนตามปุ่ม');
+          return next;
+        });
         return;
       }
 
       if (code === 'B') {
-        // Fallback: find any back-category button
-        const backBtn = activeScene.buttons.find((b) => b.category === 'back');
+        // Fallback: find any navigable back-category button (never trigger locked button without shortcut)
+        const backBtn = activeScene.buttons.find((b) => b.category === 'back' && !b.shortcutOnly);
         if (backBtn) {
           activateButton(backBtn);
           return;
@@ -438,27 +772,47 @@ export default function App() {
           return;
         }
       }
+
+      if (code === 'LT' || code === 'RT' || code === 'LB' || code === 'RB') {
+        const triggerName = code === 'LT' || code === 'RT' ? 'triggers' : 'bumpers';
+        const matchedZone = pickScrollZone(activeScene.scrollZones, focusedButton, triggerName);
+        if (matchedZone) {
+          const positiveDir = code === 'LT' || code === 'LB';
+          triggerScrollZonePreview(matchedZone, positiveDir);
+        }
+      }
     },
     [
       activeScene,
+      activeNavGroup,
       mode,
       cursor,
       focusedButton,
       activateButton,
+      activateButtons,
       activatePoint,
+      switchNavGroup,
       settings.soundEnabled,
       showToast,
+      triggerScrollZonePreview,
     ]
   );
 
   const cycleNextButton = useCallback(() => {
     if (!activeScene || activeScene.buttons.length === 0) return;
-    const idx = activeScene.buttons.findIndex((b) => b.id === focusedId);
-    const next = activeScene.buttons[(idx + 1) % activeScene.buttons.length];
+    const pool =
+      mode === 'edit'
+        ? activeScene.buttons
+        : activeScene.buttons.filter(
+            (b) => !b.shortcutOnly && getButtonNavGroup(b) === activeNavGroup
+          );
+    if (pool.length === 0) return;
+    const idx = pool.findIndex((b) => b.id === focusedId);
+    const next = pool[(idx + 1) % pool.length];
     setFocusedId(next.id);
     if (mode === 'cursor') setMode('play');
     playMoveSound(settings.soundEnabled);
-  }, [activeScene, focusedId, mode, settings.soundEnabled]);
+  }, [activeScene, activeNavGroup, focusedId, mode, settings.soundEnabled]);
 
   // Real physical gamepad polling
   const { connectedName, isConnected, snapshot } = useGamepad({
@@ -792,7 +1146,12 @@ export default function App() {
   const prevLiveFpRef = useRef<SceneFingerprint | null>(null);
   const pendingMatchRef = useRef<{ sceneId: string; streak: number }>({ sceneId: '', streak: 0 });
   const unknownStreakRef = useRef(0);
+  const linkedMissStreakRef = useRef(0);
   const lastAutoScanRef = useRef<{ at: number; fp: SceneFingerprint | null }>({ at: 0, fp: null });
+
+  useEffect(() => {
+    linkedMissStreakRef.current = 0;
+  }, [activeScene?.id]);
 
   useEffect(() => {
     if (
@@ -823,13 +1182,54 @@ export default function App() {
         return;
       }
 
-      const { best } = findBestSceneMatch(
-        curFp,
-        activeProfile.scenes,
-        fpCacheRef.current,
-        settings.matchThreshold
+      const patchExtractor = (box: Box2D, pw: number, ph: number) =>
+        extractPatchFromVideo(vid, box, pw, ph);
+      const { scopedScenes, linkedCount } = getLinkedCandidateScenes(
+        activeScene,
+        activeProfile.scenes
       );
+
+      let result: { best: SceneMatchCandidate | null; all: SceneMatchCandidate[] };
+      if (linkedCount > 0 && linkedMissStreakRef.current < TRANSITION_FALLBACK_MISS_LIMIT) {
+        result = findBestSceneMatch(
+          curFp,
+          scopedScenes,
+          fpCacheRef.current,
+          settings.matchThreshold,
+          patchExtractor,
+          'linked'
+        );
+        if (result.best?.matched) {
+          linkedMissStreakRef.current = 0;
+        } else {
+          linkedMissStreakRef.current += 1;
+          if (linkedMissStreakRef.current >= TRANSITION_FALLBACK_MISS_LIMIT) {
+            result = findBestSceneMatch(
+              curFp,
+              activeProfile.scenes,
+              fpCacheRef.current,
+              settings.matchThreshold,
+              patchExtractor,
+              'global'
+            );
+            if (result.best?.matched) linkedMissStreakRef.current = 0;
+          }
+        }
+      } else {
+        result = findBestSceneMatch(
+          curFp,
+          activeProfile.scenes,
+          fpCacheRef.current,
+          settings.matchThreshold,
+          patchExtractor,
+          'global'
+        );
+        if (result.best?.matched) linkedMissStreakRef.current = 0;
+      }
+
+      const { best, all } = result;
       setMatchStatus(best);
+      setRunnerUpMatch(all[1] ?? null);
 
       if (best?.matched) {
         unknownStreakRef.current = 0;
@@ -843,6 +1243,7 @@ export default function App() {
 
         if (streak >= 2 || best.score >= 0.9) {
           pendingMatchRef.current = { sceneId: '', streak: 0 };
+          linkedMissStreakRef.current = 0;
           const pct = Math.round(best.score * 100);
           switchToScene(best.sceneId);
           showToast(`สลับอัตโนมัติ: ${best.sceneName}`, `${pct}%`, 'success');
@@ -906,12 +1307,16 @@ export default function App() {
       }
 
       await ensureSceneFingerprints(activeProfile.scenes);
-      const { best } = findBestSceneMatch(
+      const probeImg = await loadImageElement(dataUrl);
+      const { best, all } = findBestSceneMatch(
         probeFp,
         activeProfile.scenes,
         fpCacheRef.current,
-        settings.matchThreshold
+        settings.matchThreshold,
+        probeImg ? (box, pw, ph) => extractPatchFromImage(probeImg, box, pw, ph) : undefined
       );
+      setMatchStatus(best);
+      setRunnerUpMatch(all[1] ?? null);
 
       setActiveTab('studio');
       setMobilePanel('none');
@@ -1072,25 +1477,117 @@ export default function App() {
 
   // Button CRUD
   const handleUpdateButton = (id: string, patch: Partial<VirtualButton>) => {
-    mutateActiveScene((s) => ({
-      ...s,
-      buttons: s.buttons.map((b) => (b.id === id ? { ...b, ...patch } : b)),
-    }));
+    let nextSafeFocusId: string | null | undefined;
+    if (activeScene && patch.shortcutOnly === true && mode !== 'edit' && focusedId === id) {
+      const nextButtons = activeScene.buttons.map((b) =>
+        b.id === id ? { ...b, ...patch } : b
+      );
+      const nextDefaultId =
+        activeScene.defaultFocusId === id
+          ? pickDefaultButton(nextButtons)?.id
+          : activeScene.defaultFocusId;
+      nextSafeFocusId = pickDefaultButton(nextButtons, nextDefaultId)?.id ?? null;
+    }
+    mutateActiveScene((s) => {
+      const nextButtons = s.buttons.map((b) =>
+        b.id === id
+          ? { ...b, ...patch, ...(patch.shortcutOnly === false ? { shortcutOnly: undefined } : {}) }
+          : b
+      );
+      const nextDefaultId =
+        patch.shortcutOnly === true && s.defaultFocusId === id
+          ? pickDefaultButton(nextButtons)?.id
+          : s.defaultFocusId;
+      return { ...s, buttons: nextButtons, defaultFocusId: nextDefaultId };
+    });
+    if (nextSafeFocusId !== undefined) {
+      setFocusedId(nextSafeFocusId);
+    }
   };
+
+  const handleSetDefaultFocus = (id: string) => {
+    if (!activeScene) return;
+    const btn = activeScene.buttons.find((b) => b.id === id);
+    if (!btn || btn.shortcutOnly) return;
+    mutateActiveScene((s) => ({ ...s, defaultFocusId: id }));
+    showToast('ตั้งปุ่มเริ่มต้นแล้ว', btn.label, 'success');
+  };
+
+  useEffect(() => {
+    if (mode !== 'play' || !activeScene) return;
+    const groupButtons = activeScene.buttons.filter(
+      (b) => !b.shortcutOnly && getButtonNavGroup(b) === activeNavGroup
+    );
+    if (groupButtons.length === 0) {
+      const otherGroup: NavGroup = activeNavGroup === 1 ? 2 : 1;
+      const otherButtons = activeScene.buttons.filter(
+        (b) => !b.shortcutOnly && getButtonNavGroup(b) === otherGroup
+      );
+      if (otherButtons.length > 0) {
+        const fallback = pickDefaultButton(
+          activeScene.buttons,
+          lastFocusByGroupRef.current[activeScene.id]?.[otherGroup] ?? activeScene.defaultFocusId,
+          otherGroup
+        );
+        setActiveNavGroup(otherGroup);
+        setFocusedId(fallback?.id ?? null);
+      } else if (focusedId !== null) {
+        setFocusedId(null);
+      }
+      return;
+    }
+    const cur = groupButtons.find((b) => b.id === focusedId);
+    if (!cur) {
+      const remembered = lastFocusByGroupRef.current[activeScene.id]?.[activeNavGroup];
+      const fallback = pickDefaultButton(
+        activeScene.buttons,
+        remembered ?? activeScene.defaultFocusId,
+        activeNavGroup
+      );
+      if ((fallback?.id ?? null) !== focusedId) {
+        setFocusedId(fallback?.id ?? null);
+      }
+    }
+  }, [mode, activeScene, activeNavGroup, focusedId]);
 
   const handleUpdateButtonBox = (id: string, box: Box2D) => {
     handleUpdateButton(id, { box });
   };
 
+  const handleToggleGroupSwitchKey = (key: ShortcutKey) => {
+    mutateActiveScene((s) => {
+      if (key === 'NONE') {
+        return { ...s, groupSwitchKeys: undefined };
+      }
+      const cur = s.groupSwitchKeys ?? [];
+      const next = cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key];
+      return {
+        ...s,
+        groupSwitchKeys: next.length > 0 ? next : undefined,
+      };
+    });
+  };
+
   const handleAssignShortcut = (id: string, shortcut: ShortcutKey) => {
-    mutateActiveScene((s) => ({
-      ...s,
-      buttons: s.buttons.map((b) => {
-        if (b.id === id) return { ...b, shortcut };
-        if (shortcut !== 'NONE' && b.shortcut === shortcut) return { ...b, shortcut: 'NONE' };
-        return b;
-      }),
-    }));
+    mutateActiveScene((s) => {
+      if (shortcut === 'NONE') {
+        return {
+          ...s,
+          buttons: s.buttons.map((b) => (b.id === id ? applyButtonShortcuts(b, []) : b)),
+        };
+      }
+      return {
+        ...s,
+        buttons: s.buttons.map((b) => {
+          if (b.id !== id) return b;
+          const cur = getButtonShortcuts(b);
+          const next = cur.includes(shortcut)
+            ? cur.filter((k) => k !== shortcut)
+            : [...cur, shortcut];
+          return applyButtonShortcuts(b, next);
+        }),
+      };
+    });
   };
 
   const handleCreateButton = (box: Box2D) => {
@@ -1108,23 +1605,287 @@ export default function App() {
       buttons: [...s.buttons, created],
     }));
     setFocusedId(created.id);
+    setActiveEditKind('button');
   };
 
   const handleDeleteButton = (id: string) => {
+    if (!activeScene) return;
+    const nextRemaining = activeScene.buttons.filter((b) => b.id !== id);
+    const nextSafeDefault =
+      activeScene.defaultFocusId === id
+        ? pickDefaultButton(nextRemaining)?.id
+        : activeScene.defaultFocusId;
     mutateActiveScene((s) => {
       const remaining = s.buttons.filter((b) => b.id !== id);
-      if (focusedId === id) {
-        setFocusedId(remaining[0]?.id ?? null);
+      const nextDefaultId =
+        s.defaultFocusId === id ? pickDefaultButton(remaining)?.id : s.defaultFocusId;
+      return { ...s, buttons: remaining, defaultFocusId: nextDefaultId };
+    });
+    if (focusedId === id) {
+      setFocusedId(pickDefaultButton(nextRemaining, nextSafeDefault)?.id ?? null);
+    }
+  };
+
+  // Scroll zone CRUD
+  const handleCreateScrollZone = (box: Box2D) => {
+    if (!activeScene) return;
+    const existing = activeScene.scrollZones ?? [];
+    const created: ScrollZone = {
+      id: makeId('sz'),
+      label: `โซนเลื่อน ${existing.length + 1}`,
+      box,
+      axis: 'vertical',
+      style: 'inherit',
+      distancePct: 55,
+      durationMs: 240,
+      wheelSteps: 4,
+      invert: false,
+      triggers: ['right_stick', 'triggers', 'bumpers', 'edge'],
+    };
+    mutateActiveScene((s) => ({
+      ...s,
+      scrollZones: [...(s.scrollZones ?? []), created],
+    }));
+    setSelectedScrollZoneId(created.id);
+    setActiveEditKind('scroll');
+    setShowScrollZones(true);
+    showToast('เพิ่มโซนเลื่อนแล้ว', created.label, 'success');
+  };
+
+  const handleAddDefaultScrollZone = () => {
+    if (!activeScene) return;
+    const isPortrait = activeScene.orientation === 'portrait';
+    const box: Box2D = isPortrait
+      ? { ymin: 220, xmin: 120, ymax: 780, xmax: 880 }
+      : { ymin: 180, xmin: 240, ymax: 840, xmax: 760 };
+    handleCreateScrollZone(box);
+  };
+
+  const handleUpdateScrollZone = (id: string, patch: Partial<ScrollZone>) => {
+    mutateActiveScene((s) => ({
+      ...s,
+      scrollZones: (s.scrollZones ?? []).map((z) => (z.id === id ? { ...z, ...patch } : z)),
+    }));
+  };
+
+  const handleUpdateScrollZoneBox = (id: string, box: Box2D) => {
+    handleUpdateScrollZone(id, { box });
+  };
+
+  const handleDeleteScrollZone = (id: string) => {
+    mutateActiveScene((s) => {
+      const remaining = (s.scrollZones ?? []).filter((z) => z.id !== id);
+      if (selectedScrollZoneId === id) {
+        setSelectedScrollZoneId(remaining[0]?.id ?? null);
       }
-      return { ...s, buttons: remaining };
+      return { ...s, scrollZones: remaining };
     });
   };
 
-  const handleAddBlankScene = () => {
+  // Custom auto-match ROI helpers
+  const extractSyncPatchForScene = useCallback(
+    (scene: GameScene, box: Box2D): RegionPatch | null => {
+      const vid = videoRef.current;
+      if (liveSource.kind !== 'none' && liveSource.stream && vid && vid.videoWidth > 0) {
+        return extractPatchFromVideo(vid, box);
+      }
+      if (scene.imageUrl) {
+        const cached = imgElCacheRef.current.get(scene.imageUrl);
+        if (cached) return extractPatchFromImage(cached, box);
+      }
+      return null;
+    },
+    [liveSource.kind, liveSource.stream]
+  );
+
+  const handleToggleSceneAutoMatch = (enabled: boolean) => {
+    mutateActiveScene((s) => ({
+      ...s,
+      autoMatchEnabled: enabled ? undefined : false,
+    }));
+    showToast(
+      enabled ? 'เปิดตรวจจับอัตโนมัติในหน้านี้แล้ว' : 'ปิดตรวจจับอัตโนมัติในหน้านี้แล้ว',
+      activeScene?.name,
+      'neutral'
+    );
+  };
+
+  const handleCreateMatchRegion = (regionMode: MatchRegionMode, box: Box2D) => {
+    if (!activeScene) return;
+    const existing = activeScene.matchRegions ?? [];
+    if (existing.length >= 16) {
+      showToast('กรอบตรวจจับเต็ม 16 กรอบแล้ว', undefined, 'error');
+      return;
+    }
+    const id = makeId('roi');
+    const labelPrefix = regionMode === 'include' ? 'จุดตรวจ' : 'ละเว้น';
+    const count = existing.filter((r) => r.mode === regionMode).length + 1;
+    const initialPatch =
+      regionMode === 'include' ? extractSyncPatchForScene(activeScene, box) : null;
+    const created: MatchRegion = {
+      id,
+      label: `${labelPrefix} ${count}`,
+      box,
+      mode: regionMode,
+      ...(initialPatch ? { patch: initialPatch } : {}),
+    };
+    mutateActiveScene((s) => ({
+      ...s,
+      matchRegions: [...(s.matchRegions ?? []), created],
+    }));
+    setSelectedMatchRegionId(id);
+    setActiveEditKind('roi');
+    setShowMatchRegions(true);
+
+    // If image wasn't preloaded yet or it's a demo scene, asynchronously extract the 16x10 patch
+    if (regionMode === 'include' && !initialPatch) {
+      if (activeScene.imageUrl) {
+        const targetUrl = activeScene.imageUrl;
+        void loadImageElement(targetUrl).then((img) => {
+          if (!img) return;
+          imgElCacheRef.current.set(targetUrl, img);
+          const asyncPatch = extractPatchFromImage(img, box);
+          if (!asyncPatch) return;
+          mutateActiveScene((s) => ({
+            ...s,
+            matchRegions: (s.matchRegions ?? []).map((r) =>
+              r.id === id && r.mode === 'include' ? { ...r, patch: asyncPatch } : r
+            ),
+          }));
+        });
+      } else if (activeScene.demoKind) {
+        const demoKind = activeScene.demoKind;
+        void renderDemoSceneToCanvas(demoKind, demoState).then((canvas) => {
+          const asyncPatch = extractPatchFromCanvas(canvas, box);
+          if (!asyncPatch) return;
+          mutateActiveScene((s) => ({
+            ...s,
+            matchRegions: (s.matchRegions ?? []).map((r) =>
+              r.id === id && r.mode === 'include' ? { ...r, patch: asyncPatch } : r
+            ),
+          }));
+        });
+      }
+    }
+
+    showToast(
+      regionMode === 'include' ? 'เพิ่มกรอบจุดตรวจแล้ว' : 'เพิ่มกรอบละเว้นแล้ว',
+      created.label,
+      'success'
+    );
+  };
+
+  const handleAddDefaultMatchRegion = (regionMode: MatchRegionMode) => {
+    if (!activeScene) return;
+    const count = (activeScene.matchRegions ?? []).filter((r) => r.mode === regionMode).length;
+    const box: Box2D =
+      regionMode === 'include'
+        ? count % 2 === 0
+          ? { ymin: 25, xmin: 760, ymax: 210, xmax: 985 }
+          : { ymin: 740, xmin: 765, ymax: 975, xmax: 985 }
+        : { ymin: 180, xmin: 180, ymax: 760, xmax: 740 };
+    handleCreateMatchRegion(regionMode, box);
+  };
+
+  const handleUpdateMatchRegion = (id: string, patch: Partial<MatchRegion>) => {
+    if (!activeScene) return;
+    mutateActiveScene((s) => ({
+      ...s,
+      matchRegions: (s.matchRegions ?? []).map((r) => {
+        if (r.id !== id) return r;
+        const next: MatchRegion = { ...r, ...patch };
+        if (patch.mode === 'ignore') {
+          delete next.patch;
+        } else if (patch.mode === 'include' && !next.patch) {
+          const p = extractSyncPatchForScene(s, next.box);
+          if (p) next.patch = p;
+        }
+        return next;
+      }),
+    }));
+  };
+
+  const handleUpdateMatchRegionBox = (id: string, box: Box2D) => {
+    mutateActiveScene((s) => ({
+      ...s,
+      matchRegions: (s.matchRegions ?? []).map((r) => {
+        if (r.id !== id) return r;
+        if (r.mode !== 'include') return { ...r, box };
+        const nextPatch = extractSyncPatchForScene(s, box);
+        return { ...r, box, ...(nextPatch ? { patch: nextPatch } : {}) };
+      }),
+    }));
+  };
+
+  const handleDeleteMatchRegion = (id: string) => {
+    mutateActiveScene((s) => {
+      const remaining = (s.matchRegions ?? []).filter((r) => r.id !== id);
+      if (selectedMatchRegionId === id) {
+        setSelectedMatchRegionId(remaining[0]?.id ?? null);
+      }
+      return {
+        ...s,
+        matchRegions: remaining.length > 0 ? remaining : undefined,
+      };
+    });
+  };
+
+  const handleRecaptureMatchData = () => {
+    if (!activeScene) return;
+    const vid = videoRef.current;
+    const runUpdate = (
+      fp: SceneFingerprint | null,
+      patchFn: (box: Box2D) => RegionPatch | null
+    ) => {
+      mutateActiveScene((s) => ({
+        ...s,
+        ...(fp ? { fingerprint: fp } : {}),
+        matchRegions: s.matchRegions?.map((r) => {
+          if (r.mode !== 'include') return r;
+          const p = patchFn(r.box);
+          return p ? { ...r, patch: p } : r;
+        }),
+      }));
+      if (fp) {
+        fpCacheRef.current.set(activeScene.id, fp);
+      }
+      showToast('เก็บลายนิ้วมือและแพตช์ใหม่แล้ว', activeScene.name, 'success');
+    };
+
+    if (liveSource.kind !== 'none' && liveSource.stream && vid && vid.videoWidth > 0) {
+      runUpdate(extractFingerprintFromVideo(vid), (box) => extractPatchFromVideo(vid, box));
+      return;
+    }
+    if (activeScene.imageUrl) {
+      const targetUrl = activeScene.imageUrl;
+      void (async () => {
+        const [fp, img] = await Promise.all([
+          extractFingerprintFromImageUrl(targetUrl, activeScene.orientation),
+          loadImageElement(targetUrl),
+        ]);
+        if (img) imgElCacheRef.current.set(targetUrl, img);
+        runUpdate(fp, (box) => (img ? extractPatchFromImage(img, box) : null));
+      })();
+      return;
+    }
+    if (activeScene.demoKind) {
+      const demoKind = activeScene.demoKind;
+      const orientation = activeScene.orientation;
+      void renderDemoSceneToCanvas(demoKind, demoState).then((canvas) => {
+        runUpdate(extractFingerprintFromCanvas(canvas, orientation), (box) =>
+          extractPatchFromCanvas(canvas, box)
+        );
+      });
+    }
+  };
+
+  const handleAddBlankScene = (folder?: string) => {
+    const cleanFolder = typeof folder === 'string' ? folder.trim().slice(0, 40) : '';
     const newScene: GameScene = {
       id: makeId('scene'),
       name: `หน้าจอ ${activeProfile.scenes.length + 1}`,
       orientation: activeProfile.orientation,
+      ...(cleanFolder ? { folder: cleanFolder } : {}),
       buttons: [],
     };
     mutateActiveProfile((p) => ({
@@ -1200,6 +1961,25 @@ export default function App() {
       scenes: orig.scenes.map((s) => ({
         ...s,
         buttons: s.buttons.map((b) => ({ ...b, box: { ...b.box } })),
+        ...(s.autoMatchEnabled === false ? { autoMatchEnabled: false } : {}),
+        ...(s.matchRegions && s.matchRegions.length > 0
+          ? {
+              matchRegions: s.matchRegions.map((r) => ({
+                ...r,
+                box: { ...r.box },
+                ...(r.patch ? { patch: { ...r.patch } } : {}),
+              })),
+            }
+          : {}),
+        ...(s.scrollZones && s.scrollZones.length > 0
+          ? {
+              scrollZones: s.scrollZones.map((z) => ({
+                ...z,
+                box: { ...z.box },
+                triggers: [...z.triggers],
+              })),
+            }
+          : {}),
       })),
     };
     setProfiles((prev) => [copy, ...prev]);
@@ -1246,7 +2026,7 @@ export default function App() {
     { id: 'studio', label: 'พื้นที่ควบคุม' },
     { id: 'profiles', label: 'โปรไฟล์เกม' },
     { id: 'controller', label: 'ตั้งค่าจอย' },
-    { id: 'export', label: 'ส่งออก Android' },
+    { id: 'export', label: 'ส่งออกแอป' },
   ];
 
   const scenesSidebarContent = (
@@ -1315,54 +2095,64 @@ export default function App() {
           </select>
         </div>
 
-        <div className="flex items-center justify-between px-3.5 pt-3 pb-1.5">
-          <span className="text-xs font-semibold text-[#94A0B4]">
+        <div className="flex items-center justify-between gap-2 px-3.5 pt-3 pb-1.5">
+          <span className="truncate text-xs font-semibold text-[#94A0B4]">
             หน้าจอในโปรไฟล์ ({activeProfile.scenes.length})
           </span>
-          <button
-            type="button"
-            onClick={handleAddBlankScene}
-            className="inline-flex items-center gap-0.5 text-xs text-[#F5A524] hover:underline whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>เพิ่ม</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowTransitionModal(true)}
+              className="inline-flex items-center gap-0.5 text-xs text-[#38BDF8] hover:underline whitespace-nowrap"
+              title="เปิดตารางและแผนผังความเชื่อมโยงหน้าจอ"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              <span>ผัง</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleAddBlankScene()}
+              className="inline-flex items-center gap-0.5 text-xs text-[#F5A524] hover:underline whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>เพิ่ม</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
-          {activeProfile.scenes.map((scene) => {
-            const isActive = scene.id === activeScene?.id;
-            return (
-              <div
-                key={scene.id}
-                className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
-                  isActive ? 'bg-[#1D2434] text-white' : 'text-[#C6D0E0] hover:bg-white/[0.04]'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => switchToScene(scene.id)}
-                  className="min-w-0 flex-1 text-left"
-                >
-                  <div className="truncate text-xs font-semibold">{scene.name}</div>
-                  <div className="mt-0.5 text-[11px] text-[#94A0B4] tabular-nums">
-                    {scene.buttons.length} ปุ่ม · {scene.orientation === 'portrait' ? 'แนวตั้ง' : 'แนวนอน'}
-                  </div>
-                </button>
-                {activeProfile.scenes.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteScene(scene.id)}
-                    aria-label={`ลบหน้าจอ ${scene.name}`}
-                    className="rounded p-1 text-[#647084] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-rose-400 transition-opacity shrink-0"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <SceneFolderList
+          profileId={activeProfile.id}
+          scenes={activeProfile.scenes}
+          activeSceneId={activeScene?.id ?? ''}
+          onSelectScene={switchToScene}
+          onAddSceneInFolder={(folder) => handleAddBlankScene(folder)}
+          onDeleteScene={handleDeleteScene}
+          onMoveSceneToFolder={(sceneId, folder) => {
+            mutateActiveProfile((p) => ({
+              ...p,
+              scenes: p.scenes.map((sc) =>
+                sc.id === sceneId ? { ...sc, folder: folder || undefined } : sc
+              ),
+            }));
+          }}
+          onRenameFolder={(oldName, newName) => {
+            mutateActiveProfile((p) => ({
+              ...p,
+              scenes: p.scenes.map((sc) =>
+                sc.folder === oldName ? { ...sc, folder: newName } : sc
+              ),
+            }));
+          }}
+          onDissolveFolder={(folderName) => {
+            mutateActiveProfile((p) => ({
+              ...p,
+              scenes: p.scenes.map((sc) =>
+                sc.folder === folderName ? { ...sc, folder: undefined } : sc
+              ),
+            }));
+            showToast(`ยุบโฟลเดอร์ "${folderName}" แล้ว`, undefined, 'neutral');
+          }}
+        />
       </div>
 
       {/* Quiet bottom summary */}
@@ -1396,7 +2186,7 @@ export default function App() {
           onClick={() => setActiveTab('studio')}
           className="font-display text-lg font-bold tracking-tight text-[#F1F4F9] whitespace-nowrap shrink-0"
         >
-          PadGrid
+          FGOCON
         </button>
 
         <nav className="hidden md:flex items-center gap-6 text-sm" aria-label="เมนูหลัก">
@@ -1495,6 +2285,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setMode(id);
+                        if (id !== 'edit') setEditTool('button');
                         setConfirmClear(false);
                       }}
                       className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -1508,6 +2299,68 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+
+                {mode === 'edit' && (
+                  <div className="flex items-center gap-0.5 rounded-lg bg-[#0B0E14] p-0.5 border border-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={() => setEditTool('button')}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        editTool === 'button'
+                          ? 'bg-[#F5A524]/20 text-[#F5A524]'
+                          : 'text-[#94A0B4] hover:text-[#F1F4F9]'
+                      }`}
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span>ปุ่มกด</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditTool('scroll');
+                        setShowScrollZones(true);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        editTool === 'scroll'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'text-[#94A0B4] hover:text-[#F1F4F9]'
+                      }`}
+                    >
+                      <ArrowUpDown className="h-3 w-3" />
+                      <span>โซนเลื่อน</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditTool('roi_include');
+                        setShowMatchRegions(true);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        editTool === 'roi_include'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'text-[#94A0B4] hover:text-[#F1F4F9]'
+                      }`}
+                    >
+                      <ScanSearch className="h-3 w-3" />
+                      <span>จุดตรวจ</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditTool('roi_ignore');
+                        setShowMatchRegions(true);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        editTool === 'roi_ignore'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'text-[#94A0B4] hover:text-[#F1F4F9]'
+                      }`}
+                    >
+                      <EyeOff className="h-3 w-3" />
+                      <span>ละเว้น</span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Overlay display toggles */}
                 <button
@@ -1552,6 +2405,40 @@ export default function App() {
                   <Gamepad2 className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">จอยจำลอง</span>
                 </button>
+
+                {(activeScene.scrollZones?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowScrollZones((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs border transition-colors whitespace-nowrap ${
+                      showScrollZones
+                        ? 'bg-sky-500/15 border-sky-400/45 text-sky-300'
+                        : 'bg-transparent border-white/10 text-[#94A0B4] hover:text-white'
+                    }`}
+                  >
+                    <ArrowUpDown className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline tabular-nums">
+                      โซนเลื่อน ({activeScene.scrollZones?.length ?? 0})
+                    </span>
+                  </button>
+                )}
+
+                {(activeScene.matchRegions?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowMatchRegions((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs border transition-colors whitespace-nowrap ${
+                      showMatchRegions
+                        ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-300'
+                        : 'bg-transparent border-white/10 text-[#94A0B4] hover:text-white'
+                    }`}
+                  >
+                    <ScanSearch className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline tabular-nums">
+                      กรอบตรวจ ({activeScene.matchRegions?.length ?? 0})
+                    </span>
+                  </button>
+                )}
 
                 {liveSource.kind !== 'none' && (
                   <button
@@ -1704,13 +2591,22 @@ export default function App() {
                 demoState={demoState}
                 liveSource={liveSource}
                 matchStatus={matchStatus}
+                runnerUpMatch={runnerUpMatch}
                 autoMatchEnabled={settings.autoMatchScene}
                 videoRef={videoRef}
                 focusedId={focusedId}
+                activeNavGroup={activeNavGroup}
                 confirmPulse={confirmPulse}
                 neighbors={neighbors}
                 showNavGraph={settings.showNavGraph}
                 showAllFrames={settings.showAllFrames}
+                showScrollZones={showScrollZones}
+                showMatchRegions={showMatchRegions}
+                editTool={editTool}
+                selectedScrollZoneId={selectedScrollZoneId}
+                selectedMatchRegionId={selectedMatchRegionId}
+                activeEditKind={activeEditKind}
+                scrollTrail={scrollTrail}
                 glyphStyle={settings.glyphStyle}
                 cursor={cursor}
                 ripples={ripples}
@@ -1718,12 +2614,28 @@ export default function App() {
                 toast={toast}
                 onSelectButton={(id) => {
                   setFocusedId(id);
-                  if (id) playMoveSound(settings.soundEnabled);
+                  if (id) {
+                    setActiveEditKind('button');
+                    playMoveSound(settings.soundEnabled);
+                  }
                 }}
+                onSelectScrollZone={(id) => {
+                  setSelectedScrollZoneId(id);
+                  if (id) setActiveEditKind('scroll');
+                }}
+                onSelectMatchRegion={(id) => {
+                  setSelectedMatchRegionId(id);
+                  if (id) setActiveEditKind('roi');
+                }}
+                onSelectOverlapHit={handleSelectOverlapHit}
                 onActivateButton={activateButton}
                 onActivatePoint={activatePoint}
                 onUpdateButtonBox={handleUpdateButtonBox}
                 onCreateButton={handleCreateButton}
+                onUpdateScrollZoneBox={handleUpdateScrollZoneBox}
+                onCreateScrollZone={handleCreateScrollZone}
+                onUpdateMatchRegionBox={handleUpdateMatchRegionBox}
+                onCreateMatchRegion={handleCreateMatchRegion}
                 onRequestUpload={() => uploadInputRef.current?.click()}
                 onStopLive={stopLiveSource}
                 onFreezeLiveFrame={handleFreezeLiveFrame}
@@ -1756,18 +2668,77 @@ export default function App() {
               scene={activeScene}
               allScenes={activeProfile.scenes}
               selectedButton={focusedButton}
+              selectedScrollZone={selectedScrollZone}
+              selectedMatchRegion={selectedMatchRegion}
               neighbors={neighbors}
               targetWidth={activeProfile.targetWidth}
               targetHeight={activeProfile.targetHeight}
               glyphStyle={settings.glyphStyle}
               isScanning={isScanning}
-              onSelectButton={(id) => setFocusedId(id)}
+              matchStatus={matchStatus}
+              runnerUpMatch={runnerUpMatch}
+              requestedTab={inspectorTabReq}
+              onSelectButton={(id) => {
+                setFocusedId(id);
+                if (id) setActiveEditKind('button');
+              }}
               onUpdateButton={handleUpdateButton}
               onAssignShortcut={handleAssignShortcut}
               onDeleteButton={handleDeleteButton}
               onTestButton={activateButton}
-              onEnterDrawMode={() => setMode('edit')}
+              activeNavGroup={activeNavGroup}
+              onSwitchNavGroup={(g) => switchNavGroup(g, true)}
+              onToggleGroupSwitchKey={handleToggleGroupSwitchKey}
+              onSelectScrollZone={(id) => {
+                setSelectedScrollZoneId(id);
+                if (id) setActiveEditKind('scroll');
+              }}
+              onAddScrollZone={handleAddDefaultScrollZone}
+              onUpdateScrollZone={handleUpdateScrollZone}
+              onDeleteScrollZone={handleDeleteScrollZone}
+              onTestScrollZone={triggerScrollZonePreview}
+              onEnterDrawScrollMode={() => {
+                setMode('edit');
+                setEditTool('scroll');
+                setShowScrollZones(true);
+              }}
+              onSelectMatchRegion={(id) => {
+                setSelectedMatchRegionId(id);
+                if (id) setActiveEditKind('roi');
+              }}
+              onToggleSceneAutoMatch={handleToggleSceneAutoMatch}
+              onAddMatchRegion={handleAddDefaultMatchRegion}
+              onUpdateMatchRegion={handleUpdateMatchRegion}
+              onDeleteMatchRegion={handleDeleteMatchRegion}
+              onRecaptureMatchData={handleRecaptureMatchData}
+              onEnterDrawRoiMode={(roiMode) => {
+                setMode('edit');
+                setEditTool(roiMode === 'include' ? 'roi_include' : 'roi_ignore');
+                setShowMatchRegions(true);
+              }}
+              onEnterDrawMode={() => {
+                setMode('edit');
+                setEditTool('button');
+              }}
               onScanScreen={() => void handleScanScreen()}
+              onToggleManualLink={(sourceSceneId, targetSceneId, enabled) => {
+                mutateActiveProfile((p) => {
+                  const validIds = new Set(p.scenes.map((sc) => sc.id));
+                  return {
+                    ...p,
+                    scenes: p.scenes.map((sc) => {
+                      if (sc.id !== sourceSceneId) return sc;
+                      const cur = sc.nextSceneIds ?? [];
+                      const next = enabled ? [...cur, targetSceneId] : cur.filter((x) => x !== targetSceneId);
+                      return { ...sc, nextSceneIds: normalizeNextSceneIds(sc.id, next, validIds) };
+                    }),
+                  };
+                });
+                linkedMissStreakRef.current = 0;
+              }}
+              onSelectScene={(sceneId) => switchToScene(sceneId)}
+              onOpenTransitionGraph={() => setShowTransitionModal(true)}
+              onSetDefaultFocus={handleSetDefaultFocus}
             />
           </aside>
 
@@ -1801,12 +2772,20 @@ export default function App() {
                       scene={activeScene}
                       allScenes={activeProfile.scenes}
                       selectedButton={focusedButton}
+                      selectedScrollZone={selectedScrollZone}
+                      selectedMatchRegion={selectedMatchRegion}
                       neighbors={neighbors}
                       targetWidth={activeProfile.targetWidth}
                       targetHeight={activeProfile.targetHeight}
                       glyphStyle={settings.glyphStyle}
                       isScanning={isScanning}
-                      onSelectButton={(id) => setFocusedId(id)}
+                      matchStatus={matchStatus}
+                      runnerUpMatch={runnerUpMatch}
+                      requestedTab={inspectorTabReq}
+                      onSelectButton={(id) => {
+                        setFocusedId(id);
+                        if (id) setActiveEditKind('button');
+                      }}
                       onUpdateButton={handleUpdateButton}
                       onAssignShortcut={handleAssignShortcut}
                       onDeleteButton={handleDeleteButton}
@@ -1814,14 +2793,74 @@ export default function App() {
                         setMobilePanel('none');
                         activateButton(b);
                       }}
+                      activeNavGroup={activeNavGroup}
+                      onSwitchNavGroup={(g) => switchNavGroup(g, true)}
+                      onToggleGroupSwitchKey={handleToggleGroupSwitchKey}
+                      onSelectScrollZone={(id) => {
+                        setSelectedScrollZoneId(id);
+                        if (id) setActiveEditKind('scroll');
+                      }}
+                      onAddScrollZone={handleAddDefaultScrollZone}
+                      onUpdateScrollZone={handleUpdateScrollZone}
+                      onDeleteScrollZone={handleDeleteScrollZone}
+                      onTestScrollZone={(zone, positiveDir) => {
+                        setMobilePanel('none');
+                        triggerScrollZonePreview(zone, positiveDir);
+                      }}
+                      onEnterDrawScrollMode={() => {
+                        setMode('edit');
+                        setEditTool('scroll');
+                        setShowScrollZones(true);
+                        setMobilePanel('none');
+                      }}
+                      onSelectMatchRegion={(id) => {
+                        setSelectedMatchRegionId(id);
+                        if (id) setActiveEditKind('roi');
+                      }}
+                      onToggleSceneAutoMatch={handleToggleSceneAutoMatch}
+                      onAddMatchRegion={handleAddDefaultMatchRegion}
+                      onUpdateMatchRegion={handleUpdateMatchRegion}
+                      onDeleteMatchRegion={handleDeleteMatchRegion}
+                      onRecaptureMatchData={handleRecaptureMatchData}
+                      onEnterDrawRoiMode={(roiMode) => {
+                        setMode('edit');
+                        setEditTool(roiMode === 'include' ? 'roi_include' : 'roi_ignore');
+                        setShowMatchRegions(true);
+                        setMobilePanel('none');
+                      }}
                       onEnterDrawMode={() => {
                         setMode('edit');
+                        setEditTool('button');
                         setMobilePanel('none');
                       }}
                       onScanScreen={() => {
                         setMobilePanel('none');
                         void handleScanScreen();
                       }}
+                      onToggleManualLink={(sourceSceneId, targetSceneId, enabled) => {
+                        mutateActiveProfile((p) => {
+                          const validIds = new Set(p.scenes.map((sc) => sc.id));
+                          return {
+                            ...p,
+                            scenes: p.scenes.map((sc) => {
+                              if (sc.id !== sourceSceneId) return sc;
+                              const cur = sc.nextSceneIds ?? [];
+                              const next = enabled ? [...cur, targetSceneId] : cur.filter((x) => x !== targetSceneId);
+                              return { ...sc, nextSceneIds: normalizeNextSceneIds(sc.id, next, validIds) };
+                            }),
+                          };
+                        });
+                        linkedMissStreakRef.current = 0;
+                      }}
+                      onSelectScene={(sceneId) => {
+                        setMobilePanel('none');
+                        switchToScene(sceneId);
+                      }}
+                      onOpenTransitionGraph={() => {
+                        setMobilePanel('none');
+                        setShowTransitionModal(true);
+                      }}
+                      onSetDefaultFocus={handleSetDefaultFocus}
                     />
                   )}
                 </div>
@@ -1865,6 +2904,29 @@ export default function App() {
           onSelectScene={switchToScene}
         />
       )}
+
+      <TransitionGraphModal
+        open={showTransitionModal}
+        scenes={activeProfile.scenes}
+        activeSceneId={activeScene?.id ?? ''}
+        onClose={() => setShowTransitionModal(false)}
+        onSelectScene={(sceneId) => switchToScene(sceneId)}
+        onToggleManualLink={(sourceSceneId, targetSceneId, enabled) => {
+          mutateActiveProfile((p) => {
+            const validIds = new Set(p.scenes.map((sc) => sc.id));
+            return {
+              ...p,
+              scenes: p.scenes.map((sc) => {
+                if (sc.id !== sourceSceneId) return sc;
+                const cur = sc.nextSceneIds ?? [];
+                const next = enabled ? [...cur, targetSceneId] : cur.filter((x) => x !== targetSceneId);
+                return { ...sc, nextSceneIds: normalizeNextSceneIds(sc.id, next, validIds) };
+              }),
+            };
+          });
+          linkedMissStreakRef.current = 0;
+        }}
+      />
     </div>
   );
 }

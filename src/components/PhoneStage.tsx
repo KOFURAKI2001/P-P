@@ -9,7 +9,12 @@ import type {
   GameScene,
   GlyphStyle,
   LiveSourceState,
+  MatchRegion,
+  MatchRegionMode,
+  NavGroup,
   SceneMatchCandidate,
+  ScrollTrail,
+  ScrollZone,
   StageMode,
   TapRipple,
   VirtualButton,
@@ -17,11 +22,17 @@ import type {
 import { DemoGameScreen } from './DemoGameScreen';
 import {
   clampBox,
+  collectHitCandidates,
   findButtonAtPoint,
   formatGlyph,
   getBoxCenter,
+  getButtonNavGroup,
+  getButtonShortcuts,
   getFaceButtonStyle,
+  pickHitCandidate,
+  sceneHasTwoGroups,
 } from '../utils/spatialNav';
+import type { HitCandidate, HitTargetKind } from '../utils/spatialNav';
 
 interface PhoneStageProps {
   scene: GameScene;
@@ -29,33 +40,67 @@ interface PhoneStageProps {
   demoState: DemoGameState;
   liveSource: LiveSourceState;
   matchStatus: SceneMatchCandidate | null;
+  runnerUpMatch?: SceneMatchCandidate | null;
   autoMatchEnabled: boolean;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   focusedId: string | null;
+  activeNavGroup?: NavGroup;
   confirmPulse: number;
   neighbors: Record<Direction, VirtualButton | null>;
   showNavGraph: boolean;
   showAllFrames: boolean;
+  showScrollZones: boolean;
+  showMatchRegions: boolean;
+  editTool: 'button' | 'scroll' | 'roi_include' | 'roi_ignore';
+  activeEditKind: HitTargetKind | null;
+  selectedScrollZoneId: string | null;
+  selectedMatchRegionId: string | null;
+  scrollTrail: ScrollTrail | null;
   glyphStyle: GlyphStyle;
   cursor: { x: number; y: number };
   ripples: TapRipple[];
   isScanning: boolean;
   toast: ActionToast | null;
   onSelectButton: (id: string | null) => void;
+  onSelectScrollZone: (id: string | null) => void;
+  onSelectMatchRegion: (id: string | null) => void;
+  onSelectOverlapHit: (cand: HitCandidate, index: number, total: number) => void;
   onActivateButton: (btn: VirtualButton) => void;
   onActivatePoint: (x: number, y: number) => void;
   onUpdateButtonBox: (id: string, box: Box2D) => void;
   onCreateButton: (box: Box2D) => void;
+  onUpdateScrollZoneBox: (id: string, box: Box2D) => void;
+  onCreateScrollZone: (box: Box2D) => void;
+  onUpdateMatchRegionBox: (id: string, box: Box2D) => void;
+  onCreateMatchRegion: (mode: MatchRegionMode, box: Box2D) => void;
   onRequestUpload: () => void;
   onStopLive: () => void;
   onFreezeLiveFrame: () => void;
 }
 
 type DragState =
-  | { kind: 'draw'; startX: number; startY: number; curX: number; curY: number }
-  | { kind: 'move'; id: string; startX: number; startY: number; origBox: Box2D }
+  | {
+      kind: 'draw';
+      tool: 'button' | 'scroll' | 'roi_include' | 'roi_ignore';
+      startX: number;
+      startY: number;
+      curX: number;
+      curY: number;
+    }
+  | {
+      kind: 'move';
+      target: HitTargetKind;
+      id: string;
+      startX: number;
+      startY: number;
+      origBox: Box2D;
+      moved: boolean;
+      pendingCycle: boolean;
+      pendingCandidates: HitCandidate[];
+    }
   | {
       kind: 'resize';
+      target: HitTargetKind;
       id: string;
       corner: 'nw' | 'ne' | 'sw' | 'se';
       origBox: Box2D;
@@ -67,28 +112,45 @@ export function PhoneStage({
   demoState,
   liveSource,
   matchStatus,
+  runnerUpMatch,
   autoMatchEnabled,
   videoRef,
   focusedId,
+  activeNavGroup = 1,
   confirmPulse,
   neighbors,
   showNavGraph,
   showAllFrames,
+  showScrollZones,
+  showMatchRegions,
+  editTool,
+  activeEditKind,
+  selectedScrollZoneId,
+  selectedMatchRegionId,
+  scrollTrail,
   glyphStyle,
   cursor,
   ripples,
   isScanning,
   toast,
   onSelectButton,
+  onSelectScrollZone,
+  onSelectMatchRegion,
+  onSelectOverlapHit,
   onActivateButton,
   onActivatePoint,
   onUpdateButtonBox,
   onCreateButton,
+  onUpdateScrollZoneBox,
+  onCreateScrollZone,
+  onUpdateMatchRegionBox,
+  onCreateMatchRegion,
   onRequestUpload,
   onStopLive,
   onFreezeLiveFrame,
 }: PhoneStageProps) {
   const screenRef = useRef<HTMLDivElement | null>(null);
+  const lastClickRef = useRef<{ x: number; y: number } | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -120,13 +182,75 @@ export function PhoneStage({
     return { x, y };
   };
 
+  const isRoiTool = editTool === 'roi_include' || editTool === 'roi_ignore';
+
+  const getCurrentEditKey = (): { kind: HitTargetKind; id: string } | null => {
+    if (activeEditKind === 'button' && focusedId) return { kind: 'button', id: focusedId };
+    if (activeEditKind === 'roi' && selectedMatchRegionId) {
+      return { kind: 'roi', id: selectedMatchRegionId };
+    }
+    if (activeEditKind === 'scroll' && selectedScrollZoneId) {
+      return { kind: 'scroll', id: selectedScrollZoneId };
+    }
+    return null;
+  };
+
   const handleSurfacePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const { x, y } = clientToNorm(e.clientX, e.clientY);
 
     if (mode === 'edit') {
       e.currentTarget.setPointerCapture(e.pointerId);
-      setDrag({ kind: 'draw', startX: x, startY: y, curX: x, curY: y });
+      // Shift+Drag always creates a new box directly over existing buttons/zones
+      if (e.shiftKey) {
+        lastClickRef.current = null;
+        setDrag({ kind: 'draw', tool: editTool, startX: x, startY: y, curX: x, curY: y });
+        return;
+      }
+
+      const candidates = collectHitCandidates(scene, x, y, {
+        showButtons: true,
+        showScrollZones: showScrollZones || editTool === 'scroll',
+        showMatchRegions: showMatchRegions || isRoiTool,
+      });
+
+      if (candidates.length > 0) {
+        const curKey = getCurrentEditKey();
+        const prev = lastClickRef.current;
+        const sameSpot = prev !== null && Math.hypot(x - prev.x, y - prev.y) <= 14;
+        const curCand = curKey
+          ? candidates.find((c) => c.kind === curKey.kind && c.id === curKey.id) ?? null
+          : null;
+
+        let chosen: HitCandidate;
+        let pendingCycle = false;
+        let pendingCandidates: HitCandidate[] = [];
+        if (sameSpot && curCand && candidates.length >= 2) {
+          chosen = curCand;
+          pendingCycle = true;
+          pendingCandidates = candidates;
+        } else {
+          chosen = candidates[0];
+          onSelectOverlapHit(chosen, 1, candidates.length);
+        }
+
+        lastClickRef.current = { x, y };
+        setDrag({
+          kind: 'move',
+          target: chosen.kind,
+          id: chosen.id,
+          startX: x,
+          startY: y,
+          origBox: { ...chosen.box },
+          moved: false,
+          pendingCycle,
+          pendingCandidates,
+        });
+        return;
+      }
+
+      lastClickRef.current = null;
+      setDrag({ kind: 'draw', tool: editTool, startX: x, startY: y, curX: x, curY: y });
       return;
     }
 
@@ -135,10 +259,10 @@ export function PhoneStage({
       return;
     }
 
-    // Play mode: clicking directly focuses/triggers if over a button, or fires tap at point
+    // Play mode: clicking directly focuses/triggers if over a button
     const hit = findButtonAtPoint(scene.buttons, x, y);
     if (hit) {
-      if (hit.id === focusedId) {
+      if (hit.shortcutOnly || hit.id === focusedId) {
         onActivateButton(hit);
       } else {
         onSelectButton(hit.id);
@@ -155,18 +279,38 @@ export function PhoneStage({
     } else if (drag.kind === 'move') {
       const dx = x - drag.startX;
       const dy = y - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) {
+        return;
+      }
+      if (!drag.moved) {
+        setDrag({ ...drag, moved: true });
+      }
       const w = drag.origBox.xmax - drag.origBox.xmin;
       const h = drag.origBox.ymax - drag.origBox.ymin;
       const xmin = Math.max(0, Math.min(1000 - w, Math.round(drag.origBox.xmin + dx)));
       const ymin = Math.max(0, Math.min(1000 - h, Math.round(drag.origBox.ymin + dy)));
-      onUpdateButtonBox(drag.id, { xmin, ymin, xmax: xmin + w, ymax: ymin + h });
+      const nextBox = { xmin, ymin, xmax: xmin + w, ymax: ymin + h };
+      if (drag.target === 'scroll') {
+        onUpdateScrollZoneBox(drag.id, nextBox);
+      } else if (drag.target === 'roi') {
+        onUpdateMatchRegionBox(drag.id, nextBox);
+      } else {
+        onUpdateButtonBox(drag.id, nextBox);
+      }
     } else if (drag.kind === 'resize') {
       const b = { ...drag.origBox };
-      if (drag.corner.includes('w')) b.xmin = Math.min(b.xmax - 20, x);
-      if (drag.corner.includes('e')) b.xmax = Math.max(b.xmin + 20, x);
-      if (drag.corner.includes('n')) b.ymin = Math.min(b.ymax - 20, y);
-      if (drag.corner.includes('s')) b.ymax = Math.max(b.ymin + 20, y);
-      onUpdateButtonBox(drag.id, clampBox(b));
+      if (drag.corner.includes('w')) b.xmin = Math.min(b.xmax - 24, x);
+      if (drag.corner.includes('e')) b.xmax = Math.max(b.xmin + 24, x);
+      if (drag.corner.includes('n')) b.ymin = Math.min(b.ymax - 24, y);
+      if (drag.corner.includes('s')) b.ymax = Math.max(b.ymin + 24, y);
+      const clamped = clampBox(b);
+      if (drag.target === 'scroll') {
+        onUpdateScrollZoneBox(drag.id, clamped);
+      } else if (drag.target === 'roi') {
+        onUpdateMatchRegionBox(drag.id, clamped);
+      } else {
+        onUpdateButtonBox(drag.id, clamped);
+      }
     }
   };
 
@@ -178,36 +322,58 @@ export function PhoneStage({
     if (drag.kind === 'draw') {
       const w = Math.abs(drag.curX - drag.startX);
       const h = Math.abs(drag.curY - drag.startY);
-      if (w >= 20 && h >= 20) {
-        onCreateButton(
-          clampBox({
-            xmin: Math.min(drag.startX, drag.curX),
-            xmax: Math.max(drag.startX, drag.curX),
-            ymin: Math.min(drag.startY, drag.curY),
-            ymax: Math.max(drag.startY, drag.curY),
-          })
-        );
+      const minDim = drag.tool === 'scroll' ? 30 : 20;
+      if (w >= minDim && h >= minDim) {
+        const box = clampBox({
+          xmin: Math.min(drag.startX, drag.curX),
+          xmax: Math.max(drag.startX, drag.curX),
+          ymin: Math.min(drag.startY, drag.curY),
+          ymax: Math.max(drag.startY, drag.curY),
+        });
+        if (drag.tool === 'scroll') {
+          onCreateScrollZone(box);
+        } else if (drag.tool === 'roi_include') {
+          onCreateMatchRegion('include', box);
+        } else if (drag.tool === 'roi_ignore') {
+          onCreateMatchRegion('ignore', box);
+        } else {
+          onCreateButton(box);
+        }
+      } else if (drag.tool === 'scroll') {
+        onSelectScrollZone(null);
+      } else if (drag.tool === 'roi_include' || drag.tool === 'roi_ignore') {
+        onSelectMatchRegion(null);
       } else {
         onSelectButton(null);
+      }
+    } else if (
+      drag.kind === 'move' &&
+      !drag.moved &&
+      drag.pendingCycle &&
+      drag.pendingCandidates.length >= 2
+    ) {
+      const { candidate, index, total } = pickHitCandidate(
+        drag.pendingCandidates,
+        getCurrentEditKey(),
+        true
+      );
+      if (candidate) {
+        onSelectOverlapHit(candidate, index, total);
       }
     }
     setDrag(null);
   };
 
   const startMove = (e: ReactPointerEvent, btn: VirtualButton) => {
-    e.stopPropagation();
-    if (mode !== 'edit') {
-      if (btn.id === focusedId) {
-        onActivateButton(btn);
-      } else {
-        onSelectButton(btn.id);
-      }
+    if (mode === 'edit') {
       return;
     }
-    onSelectButton(btn.id);
-    const { x, y } = clientToNorm(e.clientX, e.clientY);
-    screenRef.current?.setPointerCapture(e.pointerId);
-    setDrag({ kind: 'move', id: btn.id, startX: x, startY: y, origBox: { ...btn.box } });
+    e.stopPropagation();
+    if (btn.shortcutOnly || btn.id === focusedId) {
+      onActivateButton(btn);
+    } else {
+      onSelectButton(btn.id);
+    }
   };
 
   const startResize = (
@@ -219,7 +385,37 @@ export function PhoneStage({
     if (mode !== 'edit') return;
     onSelectButton(btn.id);
     screenRef.current?.setPointerCapture(e.pointerId);
-    setDrag({ kind: 'resize', id: btn.id, corner, origBox: { ...btn.box } });
+    setDrag({ kind: 'resize', target: 'button', id: btn.id, corner, origBox: { ...btn.box } });
+  };
+
+  const startResizeScrollZone = (
+    e: ReactPointerEvent,
+    zone: ScrollZone,
+    corner: 'nw' | 'ne' | 'sw' | 'se'
+  ) => {
+    e.stopPropagation();
+    if (mode !== 'edit') return;
+    onSelectScrollZone(zone.id);
+    screenRef.current?.setPointerCapture(e.pointerId);
+    setDrag({ kind: 'resize', target: 'scroll', id: zone.id, corner, origBox: { ...zone.box } });
+  };
+
+  const startResizeMatchRegion = (
+    e: ReactPointerEvent,
+    region: MatchRegion,
+    corner: 'nw' | 'ne' | 'sw' | 'se'
+  ) => {
+    e.stopPropagation();
+    if (mode !== 'edit') return;
+    onSelectMatchRegion(region.id);
+    screenRef.current?.setPointerCapture(e.pointerId);
+    setDrag({
+      kind: 'resize',
+      target: 'roi',
+      id: region.id,
+      corner,
+      origBox: { ...region.box },
+    });
   };
 
   const focusedCenter = focusedBtn ? getBoxCenter(focusedBtn.box) : null;
@@ -316,13 +512,14 @@ export function PhoneStage({
                 <>
                   <span aria-hidden="true" className="text-[#647084]">·</span>
                   <span
-                    className={`text-xs whitespace-nowrap truncate max-w-[170px] tabular-nums ${
+                    className={`text-xs whitespace-nowrap truncate max-w-[230px] tabular-nums ${
                       matchStatus.matched ? 'text-emerald-300 font-semibold' : 'text-amber-300'
                     }`}
                   >
                     {matchStatus.matched
                       ? `${matchStatus.sceneName} (${Math.round(matchStatus.score * 100)}%)`
                       : `ไม่ตรง (${Math.round(matchStatus.score * 100)}%)`}
+                    {runnerUpMatch ? ` · รอง ${Math.round(runnerUpMatch.score * 100)}%` : ''}
                   </span>
                 </>
               )}
@@ -383,30 +580,190 @@ export function PhoneStage({
             </svg>
           )}
 
+          {/* Layer 2b: Scrollable menu zones */}
+          {(showScrollZones || (mode === 'edit' && editTool === 'scroll')) &&
+            (scene.scrollZones ?? []).length > 0 && (
+              <div
+                className={`absolute inset-0 ${
+                  mode === 'edit' && editTool === 'scroll'
+                    ? 'z-[25] pointer-events-none'
+                    : 'z-[15] pointer-events-none'
+                }`}
+              >
+                {(scene.scrollZones ?? []).map((zone) => {
+                  const isSel =
+                    mode === 'edit' &&
+                    zone.id === selectedScrollZoneId &&
+                    (activeEditKind === 'scroll' || activeEditKind === null);
+                  return (
+                    <div
+                      key={zone.id}
+                      style={{
+                        left: `${zone.box.xmin / 10}%`,
+                        top: `${zone.box.ymin / 10}%`,
+                        width: `${(zone.box.xmax - zone.box.xmin) / 10}%`,
+                        height: `${(zone.box.ymax - zone.box.ymin) / 10}%`,
+                      }}
+                      className={`pointer-events-none absolute rounded-md border-dashed ${
+                        isSel
+                          ? 'border-2 border-[#38BDF8] bg-[#38BDF8]/18'
+                          : 'border border-[#38BDF8]/70 bg-[#38BDF8]/[0.08]'
+                      }`}
+                    >
+                      <div className="pointer-events-none absolute left-1.5 top-1 max-w-[calc(100%-12px)] truncate rounded bg-[#070B12]/80 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 border border-sky-400/35">
+                        {zone.axis === 'horizontal' ? '↔' : '↕'} {zone.label}
+                      </div>
+                      {isSel && (
+                        <>
+                          {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
+                            <div
+                              key={corner}
+                              onPointerDown={(e) => startResizeScrollZone(e, zone, corner)}
+                              className={`pointer-events-auto absolute h-3 w-3 rounded-xs bg-[#38BDF8] border border-[#0B0E14] shadow ${
+                                corner === 'nw'
+                                  ? '-left-1.5 -top-1.5 cursor-nwse-resize'
+                                  : corner === 'ne'
+                                    ? '-right-1.5 -top-1.5 cursor-nesw-resize'
+                                    : corner === 'sw'
+                                      ? '-bottom-1.5 -left-1.5 cursor-nesw-resize'
+                                      : '-bottom-1.5 -right-1.5 cursor-nwse-resize'
+                              }`}
+                            />
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+          {/* Layer 2c: Custom auto-match ROI regions (include emerald solid, ignore rose dashed) */}
+          {(showMatchRegions || (mode === 'edit' && isRoiTool)) &&
+            (scene.matchRegions ?? []).length > 0 && (
+              <div
+                className={`absolute inset-0 ${
+                  mode === 'edit' && activeEditKind === 'roi'
+                    ? 'z-[27] pointer-events-none'
+                    : 'z-[16] pointer-events-none'
+                }`}
+              >
+                {(scene.matchRegions ?? []).map((reg) => {
+                  const isSel =
+                    mode === 'edit' &&
+                    reg.id === selectedMatchRegionId &&
+                    (activeEditKind === 'roi' || activeEditKind === null);
+                  const isInclude = reg.mode === 'include';
+                  const glyph = isInclude ? '◎' : '⊘';
+                  return (
+                    <div
+                      key={reg.id}
+                      style={{
+                        left: `${reg.box.xmin / 10}%`,
+                        top: `${reg.box.ymin / 10}%`,
+                        width: `${(reg.box.xmax - reg.box.xmin) / 10}%`,
+                        height: `${(reg.box.ymax - reg.box.ymin) / 10}%`,
+                      }}
+                      className={`pointer-events-none absolute rounded-md ${
+                        isInclude ? 'border-solid' : 'border-dashed'
+                      } ${
+                        isInclude
+                          ? isSel
+                            ? 'border-2 border-[#34D399] bg-[#34D399]/18'
+                            : 'border border-[#34D399]/80 bg-[#34D399]/[0.09]'
+                          : isSel
+                            ? 'border-2 border-[#F87171] bg-[#F87171]/18'
+                            : 'border border-[#F87171]/80 bg-[#F87171]/[0.09]'
+                      }`}
+                    >
+                      <div
+                        className={`pointer-events-none absolute left-1.5 top-1 max-w-[calc(100%-12px)] truncate rounded bg-[#070B12]/85 px-1.5 py-0.5 text-[10px] font-semibold border ${
+                          isInclude
+                            ? 'text-emerald-200 border-emerald-400/40'
+                            : 'text-rose-200 border-rose-400/40'
+                        }`}
+                      >
+                        {glyph} {reg.label}
+                      </div>
+                      {isSel && (
+                        <>
+                          {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
+                            <div
+                              key={corner}
+                              onPointerDown={(e) => startResizeMatchRegion(e, reg, corner)}
+                              className={`pointer-events-auto absolute h-3 w-3 rounded-xs border border-[#0B0E14] shadow ${
+                                isInclude ? 'bg-[#34D399]' : 'bg-[#F87171]'
+                              } ${
+                                corner === 'nw'
+                                  ? '-left-1.5 -top-1.5 cursor-nwse-resize'
+                                  : corner === 'ne'
+                                    ? '-right-1.5 -top-1.5 cursor-nesw-resize'
+                                    : corner === 'sw'
+                                      ? '-bottom-1.5 -left-1.5 cursor-nesw-resize'
+                                      : '-bottom-1.5 -right-1.5 cursor-nwse-resize'
+                              }`}
+                            />
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
           {/* Layer 3: Virtual button overlays */}
           <div className="pointer-events-none absolute inset-0 z-20">
+            {sceneHasTwoGroups(scene.buttons) && (
+              <div
+                className={`absolute left-2 top-2 z-30 flex items-center gap-1.5 rounded border bg-[#0B0E14]/90 px-2 py-0.5 text-[10px] font-semibold shadow ${
+                  activeNavGroup === 2
+                    ? 'border-[#38BDF8]/55 text-[#7DD3FC]'
+                    : 'border-[#F5A524]/55 text-[#FCD385]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    activeNavGroup === 2 ? 'bg-[#38BDF8]' : 'bg-[#F5A524]'
+                  }`}
+                />
+                <span>วง {activeNavGroup}</span>
+              </div>
+            )}
             {scene.buttons.map((btn) => {
+              const hasTwo = sceneHasTwoGroups(scene.buttons);
+              const btnGroup = getButtonNavGroup(btn);
+              const isInactiveGroup = hasTwo && !btn.shortcutOnly && btnGroup !== activeNavGroup;
               const isFocused = mode !== 'cursor' && btn.id === focusedId;
               const isHoveredByCursor = mode === 'cursor' && cursorHoverBtn?.id === btn.id;
+              const isLocked = Boolean(btn.shortcutOnly);
+              const isDefaultFocus = scene.defaultFocusId === btn.id && !isLocked;
               const wPct = (btn.box.xmax - btn.box.xmin) / 10;
               const hPct = (btn.box.ymax - btn.box.ymin) / 10;
-              const hasShortcut = btn.shortcut !== 'NONE';
+              const shortcuts = getButtonShortcuts(btn);
+              const hasShortcut = shortcuts.length > 0;
               const placePromptAbove = btn.box.ymax > 880;
               const showOutline =
-                mode === 'edit' || isFocused || isHoveredByCursor || showAllFrames;
+                mode === 'edit' || isFocused || isHoveredByCursor || showAllFrames || isLocked;
+              const showBtnHandles =
+                mode === 'edit' &&
+                isFocused &&
+                (activeEditKind === 'button' || activeEditKind === null);
 
               return (
                 <div
                   key={btn.id}
-                  onPointerDown={(e) => startMove(e, btn)}
+                  onPointerDown={mode !== 'edit' ? (e) => startMove(e, btn) : undefined}
                   style={{
                     left: `${btn.box.xmin / 10}%`,
                     top: `${btn.box.ymin / 10}%`,
                     width: `${wPct}%`,
                     height: `${hPct}%`,
                   }}
-                  className={`pointer-events-auto absolute rounded-md transition-[opacity,transform] duration-150 ${
-                    mode === 'edit' ? 'cursor-move' : 'cursor-pointer'
+                  className={`absolute rounded-md transition-[opacity,transform] duration-150 ${
+                    mode === 'edit'
+                      ? 'pointer-events-none'
+                      : 'pointer-events-auto cursor-pointer'
                   } ${
                     isFocused && confirmPulse > 0 ? 'animate-focus-confirm' : ''
                   }`}
@@ -415,9 +772,21 @@ export function PhoneStage({
                   {showOutline && !isFocused && !isHoveredByCursor && (
                     <div
                       className={`h-full w-full rounded-md border ${
-                        mode === 'edit'
-                          ? 'border-sky-300/75 bg-sky-400/12'
-                          : 'border-white/35 bg-white/[0.04]'
+                        isLocked
+                          ? mode === 'edit'
+                            ? 'border-dashed border-slate-300/60 bg-slate-400/[0.08]'
+                            : 'border-dashed border-slate-300/40 bg-slate-400/[0.04]'
+                          : isInactiveGroup
+                            ? mode === 'edit'
+                              ? btnGroup === 2
+                                ? 'border-[#38BDF8]/70 bg-[#38BDF8]/12'
+                                : 'border-[#F5A524]/55 bg-[#F5A524]/10'
+                              : 'border-white/20 bg-white/[0.02] opacity-65'
+                            : mode === 'edit'
+                              ? btnGroup === 2
+                                ? 'border-[#38BDF8]/80 bg-[#38BDF8]/14'
+                                : 'border-sky-300/75 bg-sky-400/12'
+                              : 'border-white/35 bg-white/[0.04]'
                       }`}
                     />
                   )}
@@ -432,7 +801,9 @@ export function PhoneStage({
                     <div
                       className={`relative h-full w-full rounded-md ${
                         mode === 'edit'
-                          ? 'border-2 border-[#F5A524] bg-[#F5A524]/18'
+                          ? isLocked
+                            ? 'border-2 border-dashed border-[#F5A524] bg-[#F5A524]/12'
+                            : 'border-2 border-[#F5A524] bg-[#F5A524]/18'
                           : 'bg-[#F5A524]/14 ring-2 ring-[#F5A524] shadow-[0_0_0_2px_rgba(11,14,20,0.85)]'
                       }`}
                     >
@@ -445,19 +816,43 @@ export function PhoneStage({
 
                   {/* Edit mode compact label */}
                   {mode === 'edit' && (
-                    <div className="pointer-events-none absolute left-1 top-1 max-w-[calc(100%-8px)] truncate rounded bg-[#0B0E14]/90 px-1.5 py-0.5 text-[10px] font-semibold text-[#F1F4F9] border border-white/15">
-                      {btn.label}
+                    <div
+                      className={`pointer-events-none absolute left-1 top-1 flex max-w-[calc(100%-8px)] items-center gap-1 truncate rounded bg-[#0B0E14]/90 px-1.5 py-0.5 text-[10px] font-semibold border ${
+                        isLocked && !hasShortcut
+                          ? 'border-[#F5A524]/45 text-[#FCD385]'
+                          : isDefaultFocus
+                            ? 'border-[#F5A524]/45 text-[#F1F4F9]'
+                            : 'border-white/15 text-[#F1F4F9]'
+                      }`}
+                    >
+                      {isDefaultFocus && <span className="text-[#F5A524]">★</span>}
+                      {isLocked && (
+                        <span className={hasShortcut ? 'text-[#94A0B4]' : 'text-[#F5A524]'}>
+                          ล็อก
+                        </span>
+                      )}
+                      {!isLocked && (hasTwo || btnGroup === 2) && (
+                        <span className={btnGroup === 2 ? 'text-[#38BDF8]' : 'text-[#F5A524]'}>
+                          วง{btnGroup}
+                        </span>
+                      )}
+                      <span className="truncate">{btn.label}</span>
                     </div>
                   )}
 
-                  {/* Direct shortcut keycap badge */}
+                  {/* Direct shortcut keycap badges */}
                   {hasShortcut && (
-                    <div
-                      className={`pointer-events-none absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full border px-1 font-display text-[10px] font-bold shadow ${getFaceButtonStyle(
-                        btn.shortcut
-                      )}`}
-                    >
-                      {formatGlyph(btn.shortcut, glyphStyle)}
+                    <div className="pointer-events-none absolute -right-1.5 -top-1.5 flex items-center gap-0.5">
+                      {shortcuts.map((sc) => (
+                        <div
+                          key={sc}
+                          className={`flex h-5 min-w-5 items-center justify-center rounded-full border px-1 font-display text-[10px] font-bold shadow ${getFaceButtonStyle(
+                            sc
+                          )}`}
+                        >
+                          {formatGlyph(sc, glyphStyle)}
+                        </div>
+                      ))}
                     </div>
                   )}
 
@@ -484,13 +879,13 @@ export function PhoneStage({
                   )}
 
                   {/* Edit mode resize handles on focused node */}
-                  {mode === 'edit' && isFocused && (
+                  {showBtnHandles && (
                     <>
                       {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
                         <div
                           key={corner}
                           onPointerDown={(e) => startResize(e, btn, corner)}
-                          className={`absolute h-3 w-3 rounded-xs bg-white border border-[#0B0E14] shadow ${
+                          className={`pointer-events-auto absolute h-3 w-3 rounded-xs bg-white border border-[#0B0E14] shadow ${
                             corner === 'nw'
                               ? '-left-1.5 -top-1.5 cursor-nwse-resize'
                               : corner === 'ne'
@@ -516,7 +911,15 @@ export function PhoneStage({
                   width: `${Math.abs(drag.curX - drag.startX) / 10}%`,
                   height: `${Math.abs(drag.curY - drag.startY) / 10}%`,
                 }}
-                className="pointer-events-none absolute rounded-md border-2 border-dashed border-[#F5A524] bg-[#F5A524]/18"
+                className={`pointer-events-none absolute rounded-md border-2 ${
+                  drag.tool === 'scroll'
+                    ? 'border-dashed border-[#38BDF8] bg-[#38BDF8]/18'
+                    : drag.tool === 'roi_include'
+                      ? 'border-solid border-[#34D399] bg-[#34D399]/18'
+                      : drag.tool === 'roi_ignore'
+                        ? 'border-dashed border-[#F87171] bg-[#F87171]/18'
+                        : 'border-dashed border-[#F5A524] bg-[#F5A524]/18'
+                }`}
               />
             )}
           </div>
@@ -547,8 +950,40 @@ export function PhoneStage({
             </div>
           )}
 
-          {/* Layer 4: Synthetic touch ripples */}
+          {/* Layer 4: Synthetic touch ripples & scroll trail */}
           <div className="pointer-events-none absolute inset-0 z-30 overflow-hidden">
+            {scrollTrail && (
+              <svg
+                key={scrollTrail.id}
+                viewBox="0 0 1000 1000"
+                preserveAspectRatio="none"
+                className="absolute inset-0 h-full w-full"
+              >
+                <defs>
+                  <marker
+                    id="fgocon-scroll-arrow"
+                    markerWidth="8"
+                    markerHeight="8"
+                    refX="6"
+                    refY="4"
+                    orient="auto"
+                  >
+                    <path d="M0,0 L8,4 L0,8 Z" fill="#7DD3FC" />
+                  </marker>
+                </defs>
+                <line
+                  x1={scrollTrail.sx}
+                  y1={scrollTrail.sy}
+                  x2={scrollTrail.ex}
+                  y2={scrollTrail.ey}
+                  stroke="#38BDF8"
+                  strokeWidth={4}
+                  strokeLinecap="round"
+                  markerEnd="url(#fgocon-scroll-arrow)"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
+            )}
             {ripples.map((r) => (
               <div
                 key={r.id}
@@ -605,7 +1040,7 @@ export function PhoneStage({
       {/* Mode helper hint below bezel (quiet single line) */}
       {mode === 'edit' && (
         <p className="mt-2 text-xs text-[#94A0B4]">
-          ลากพื้นที่ว่างเพื่อวาดปุ่มเสมือนใหม่ · ลากกรอบเพื่อย้าย · ลากมุมเพื่อปรับขนาด
+          คลิกเพื่อเลือกกรอบที่เล็กที่สุดก่อน (คลิกซ้ำที่เดิมเพื่อสลับกรอบซ้อน) · ลากเพื่อย้าย · กด Shift+ลากเพื่อวาดทับปุ่ม
         </p>
       )}
     </div>

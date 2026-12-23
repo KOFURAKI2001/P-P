@@ -1,4 +1,12 @@
-import type { AppSettings, GameProfile } from '../types';
+import type {
+  AppSettings,
+  GameProfile,
+  MatchRegion,
+  MatchRegionMode,
+  RegionPatch,
+  ScrollTrigger,
+  ScrollZone,
+} from '../types';
 import { createDefaultProfiles } from '../data/demoGames';
 
 const PROFILES_KEY = 'padgrid_profiles_v1';
@@ -122,27 +130,153 @@ export function parseImportedProfile(jsonText: string): GameProfile | null {
         id: typeof s.id === 'string' && s.id ? s.id : `scene_imp_${idx}_${Date.now()}`,
         name: typeof s.name === 'string' && s.name ? s.name : `หน้าจอ ${idx + 1}`,
         orientation: s.orientation === 'portrait' ? 'portrait' as const : orientation,
+        ...(typeof s.folder === 'string' && s.folder.trim()
+          ? { folder: s.folder.trim().slice(0, 40) }
+          : {}),
+        ...(Array.isArray(s.groupSwitchKeys)
+          ? (() => {
+              const validSet = new Set(['B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'START', 'SELECT']);
+              const clean = Array.from(
+                new Set(
+                  s.groupSwitchKeys.filter(
+                    (k): k is 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'START' | 'SELECT' =>
+                      typeof k === 'string' && validSet.has(k)
+                  )
+                )
+              );
+              return clean.length > 0 ? { groupSwitchKeys: clean } : {};
+            })()
+          : {}),
         fingerprint: s.fingerprint,
         demoKind: s.demoKind,
         backdropUrl: s.backdropUrl,
         defaultFocusId: s.defaultFocusId,
         buttons: s.buttons
           .filter((b) => b && b.box && typeof b.box.xmin === 'number')
-          .map((b, bIdx) => ({
-            id: typeof b.id === 'string' && b.id ? b.id : `btn_imp_${bIdx}`,
-            label: typeof b.label === 'string' ? b.label.slice(0, 48) : `ปุ่ม ${bIdx + 1}`,
-            category: b.category ?? 'menu',
-            shortcut: b.shortcut ?? 'NONE',
-            gesture: b.gesture ?? 'tap',
-            box: {
-              ymin: Math.max(0, Math.min(1000, Math.round(b.box.ymin))),
-              xmin: Math.max(0, Math.min(1000, Math.round(b.box.xmin))),
-              ymax: Math.max(0, Math.min(1000, Math.round(b.box.ymax))),
-              xmax: Math.max(0, Math.min(1000, Math.round(b.box.xmax))),
-            },
-            targetSceneId: b.targetSceneId,
-            navOverrides: b.navOverrides,
-          })),
+          .map((b, bIdx) => {
+            const primarySc =
+              typeof b.shortcut === 'string' && b.shortcut !== 'NONE' ? b.shortcut : 'NONE';
+            const rawExtras = Array.isArray(b.extraShortcuts) ? b.extraShortcuts : [];
+            const validSet = new Set(['B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'START', 'SELECT']);
+            const cleanAll: Array<'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'START' | 'SELECT'> = [];
+            if (validSet.has(primarySc)) {
+              cleanAll.push(primarySc as typeof cleanAll[number]);
+            }
+            for (const k of rawExtras) {
+              if (typeof k === 'string' && validSet.has(k) && !cleanAll.includes(k as typeof cleanAll[number])) {
+                cleanAll.push(k as typeof cleanAll[number]);
+              }
+            }
+            const shortcut = cleanAll[0] ?? 'NONE';
+            const extraShortcuts = cleanAll.slice(1);
+            return {
+              id: typeof b.id === 'string' && b.id ? b.id : `btn_imp_${bIdx}`,
+              label: typeof b.label === 'string' ? b.label.slice(0, 48) : `ปุ่ม ${bIdx + 1}`,
+              category: b.category ?? 'menu',
+              shortcut,
+              ...(extraShortcuts.length > 0 ? { extraShortcuts } : {}),
+              gesture: b.gesture ?? 'tap',
+              box: {
+                ymin: Math.max(0, Math.min(1000, Math.round(b.box.ymin))),
+                xmin: Math.max(0, Math.min(1000, Math.round(b.box.xmin))),
+                ymax: Math.max(0, Math.min(1000, Math.round(b.box.ymax))),
+                xmax: Math.max(0, Math.min(1000, Math.round(b.box.xmax))),
+              },
+              targetSceneId: b.targetSceneId,
+              navOverrides: b.navOverrides,
+              ...(b.shortcutOnly === true ? { shortcutOnly: true } : {}),
+              ...(b.navGroup === 2 ? { navGroup: 2 as const } : {}),
+            };
+          }),
+        ...(Array.isArray(s.scrollZones) && s.scrollZones.length > 0
+          ? {
+              scrollZones: s.scrollZones
+                .filter((z): z is ScrollZone => Boolean(z && z.box && typeof z.box.xmin === 'number'))
+                .slice(0, 24)
+                .map((z, zIdx) => {
+                  const rawTriggers = Array.isArray(z.triggers) ? z.triggers : [];
+                  const validTriggers = rawTriggers.filter(
+                    (t): t is ScrollTrigger =>
+                      t === 'right_stick' || t === 'triggers' || t === 'bumpers' || t === 'edge'
+                  );
+                  const ymin = Math.max(0, Math.min(992, Math.round(Math.min(z.box.ymin, z.box.ymax))));
+                  const xmin = Math.max(0, Math.min(992, Math.round(Math.min(z.box.xmin, z.box.xmax))));
+                  const ymax = Math.max(ymin + 8, Math.min(1000, Math.round(Math.max(z.box.ymin, z.box.ymax))));
+                  const xmax = Math.max(xmin + 8, Math.min(1000, Math.round(Math.max(z.box.xmin, z.box.xmax))));
+                  return {
+                    id: typeof z.id === 'string' && z.id ? z.id.slice(0, 64) : `scroll_imp_${zIdx}`,
+                    label: typeof z.label === 'string' && z.label ? z.label.slice(0, 48) : `โซนเลื่อน ${zIdx + 1}`,
+                    axis: z.axis === 'horizontal' ? 'horizontal' as const : 'vertical' as const,
+                    style: z.style === 'drag' || z.style === 'wheel' ? z.style : 'inherit' as const,
+                    distancePct: Math.max(20, Math.min(90, Math.round(Number(z.distancePct) || 55))),
+                    durationMs: Math.max(80, Math.min(600, Math.round(Number(z.durationMs) || 180))),
+                    wheelSteps: Math.max(1, Math.min(10, Math.round(Number(z.wheelSteps) || 3))),
+                    invert: Boolean(z.invert),
+                    triggers: (validTriggers.length > 0
+                      ? validTriggers
+                      : ['right_stick', 'triggers', 'edge']) as ScrollTrigger[],
+                    box: { ymin, xmin, ymax, xmax },
+                  };
+                }),
+            }
+          : {}),
+        ...(s.autoMatchEnabled === false ? { autoMatchEnabled: false } : {}),
+        ...(Array.isArray(s.matchRegions) && s.matchRegions.length > 0
+          ? {
+              matchRegions: s.matchRegions
+                .filter((r): r is MatchRegion => Boolean(r && r.box && typeof r.box.xmin === 'number'))
+                .slice(0, 16)
+                .map((r, rIdx) => {
+                  const mode: MatchRegionMode = r.mode === 'ignore' ? 'ignore' : 'include';
+                  const ymin = Math.max(0, Math.min(992, Math.round(Math.min(r.box.ymin, r.box.ymax))));
+                  const xmin = Math.max(0, Math.min(992, Math.round(Math.min(r.box.xmin, r.box.xmax))));
+                  const ymax = Math.max(ymin + 8, Math.min(1000, Math.round(Math.max(r.box.ymin, r.box.ymax))));
+                  const xmax = Math.max(xmin + 8, Math.min(1000, Math.round(Math.max(r.box.xmin, r.box.xmax))));
+                  const validPatch = (p: unknown): p is RegionPatch => {
+                    if (!p || typeof p !== 'object') return false;
+                    const rec = p as Record<string, unknown>;
+                    const w = Number(rec.w);
+                    const h = Number(rec.h);
+                    return (
+                      Number.isInteger(w) &&
+                      Number.isInteger(h) &&
+                      w >= 4 &&
+                      w <= 32 &&
+                      h >= 4 &&
+                      h <= 32 &&
+                      typeof rec.luma === 'string' &&
+                      typeof rec.edge === 'string' &&
+                      typeof rec.r === 'string' &&
+                      typeof rec.g === 'string' &&
+                      typeof rec.b === 'string'
+                    );
+                  };
+                  return {
+                    id: typeof r.id === 'string' && r.id ? r.id.slice(0, 64) : `roi_imp_${rIdx}`,
+                    label:
+                      typeof r.label === 'string' && r.label
+                        ? r.label.slice(0, 48)
+                        : mode === 'include'
+                          ? `จุดตรวจ ${rIdx + 1}`
+                          : `ละเว้น ${rIdx + 1}`,
+                    mode,
+                    box: { ymin, xmin, ymax, xmax },
+                    ...(mode === 'include' && validPatch(r.patch) ? { patch: r.patch } : {}),
+                  };
+                }),
+            }
+          : {}),
+        ...(Array.isArray(s.nextSceneIds) && s.nextSceneIds.length > 0
+          ? {
+              nextSceneIds: Array.from(
+                new Set(
+                  s.nextSceneIds
+                    .filter((tid): tid is string => typeof tid === 'string' && tid.trim().length > 0)
+                    .map((tid) => tid.trim().slice(0, 64))
+                )
+              ).slice(0, 128),
+            }
+          : {}),
       }));
 
     if (scenes.length === 0) return null;
